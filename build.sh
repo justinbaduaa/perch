@@ -31,6 +31,9 @@ else
     sign() { codesign --force --sign - "$1"; }
 fi
 sign "$APP"
+# What the in-app updater downloads (Updater.swift); ditto keeps the signature intact.
+rm -f build/Perch.zip
+ditto -c -k --keepParent "$APP" build/Perch.zip
 
 # Drag-to-Applications disk image.
 STAGE=$(mktemp -d)
@@ -42,3 +45,4 @@ rm -rf "$STAGE"
 sign build/Perch.dmg
 echo "$APP"
 echo build/Perch.dmg
+echo build/Perch.zip

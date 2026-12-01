@@ -1,4 +1,5 @@
-# Pushing a tag like v0.3 builds Perch, runs the tests and publishes Perch.dmg as that release. The newest is always
+# Pushing a tag like v0.3 builds Perch, runs the tests and publishes Perch.dmg (for people) and Perch.zip (for the
+# in-app updater) as that release. The newest is always
 # at https://github.com/justinbaduaa/perch/releases/latest/download/Perch.dmg
 name: Release
 on:
@@ -32,4 +33,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" build/Perch.dmg --title "Perch ${GITHUB_REF_NAME#v}" --notes ""  # GitHub's --generate-notes returns 500s for this repo
+        run: gh release create "$GITHUB_REF_NAME" build/Perch.dmg build/Perch.zip --title "Perch ${GITHUB_REF_NAME#v}" --notes ""  # GitHub's --generate-notes returns 500s for this repo

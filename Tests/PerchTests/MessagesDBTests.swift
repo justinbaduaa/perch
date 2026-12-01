@@ -225,3 +225,10 @@ import Testing
     #expect(bars.count == 28)
     #expect(bars.prefix(13).allSatisfy { $0 > 0.9 } && bars.suffix(13).allSatisfy { $0 < 0.2 }, "\(bars)")
 }
+
+@Test func releaseTagsCompareAsVersions() {
+    #expect(Updater.isNewer("v1.10", than: "1.9"))
+    #expect(Updater.isNewer("v1.4.1", than: "1.4"))
+    #expect(!Updater.isNewer("v1.4", than: "1.4"))
+    #expect(!Updater.isNewer("v1.3", than: "1.4"))
+}
