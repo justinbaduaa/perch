@@ -8,6 +8,8 @@ Requires macOS 26 or later.
 
 Download [Perch.dmg](https://github.com/justinbaduaa/perch/releases/latest/download/Perch.dmg), the newest release, and drag Perch to Applications. It isn't notarized, so macOS blocks the first open: click Open Anyway in System Settings > Privacy & Security. `./build.sh` builds the same `build/Perch.app` and `build/Perch.dmg` locally.
 
+Perch updates itself. Every 6 hours it checks GitHub for a newer release, and when there is one it installs it while the panel is closed and relaunches. It only installs a copy signed with Perch's certificate, so permissions carry over. Builds from a checkout (version 0.1) never update.
+
 The first launch opens Set up Perch, which lists every permission with its own Allow button and ticks each one off as macOS grants it, so no feature stops to ask later. Allow All runs every prompt macOS can show there, one after another.
 
 - **Full Disk Access** reads `~/Library/Messages/chat.db`. macOS has no prompt for it: Open Settings, then drag Perch from the window into the list.
@@ -24,7 +26,7 @@ These grants survive updates because every build is signed with Perch's own cert
 git tag v0.3 && git push origin v0.3
 ```
 
-GitHub then builds Perch, runs the tests and publishes Perch.dmg as that version, and the download link above moves to it. The certificate is the repo secret `PERCH_P12`, the base64 of `perch.p12`. Keep a copy of that file somewhere safe: a release signed with any other certificate makes everyone grant Full Disk Access and the rest again.
+GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip as that version. The download link above moves to it, and installed copies update from the zip. The certificate is the repo secret `PERCH_P12`, the base64 of `perch.p12`. Keep a copy of that file somewhere safe: a release signed with any other certificate makes everyone grant Full Disk Access and the rest again.
 
 ## Interactions
 

@@ -12,6 +12,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let store = Store()
     private let permissions = Permissions()
+    private let updater = Updater()
     private var setup: NSWindow?
     private lazy var strip = AvatarStrip(store: store)
     private lazy var panel = makePanel()
@@ -40,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         permissions.onContacts = { [unowned self] in Task { await store.contacts.load() } }
         store.start()
         strip.update()
+        updater.idle = { [unowned self] in
+            !store.panelShown && setup == nil && store.pending.isEmpty && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
+        }
+        updater.start()
         Task {
             // Nothing works without Full Disk Access, so a new Mac opens on setup. After that, until it's closed once.
             await permissions.refresh()
