@@ -6,6 +6,15 @@ import SwiftUI
 struct PanelRoot: View {
     static let size = CGSize(width: 340, height: 540)
     let store: Store
+    /// One focus for the whole panel. A switch swaps the views with a 0.3 s blur, and with a focus state per view the
+    /// outgoing field kept focus until it was removed, then nothing had it.
+    @FocusState private var focus: PanelField?
+
+    /// The field to type in: the open chat's message box, or the list's search.
+    private var ready: PanelField? {
+        guard store.panelShown else { return nil }
+        return store.panelChat.map { .composer($0.id) } ?? .search
+    }
 
     var body: some View {
         Group {
@@ -14,11 +23,11 @@ struct PanelRoot: View {
             } else if let error = store.readError {
                 ContentUnavailableView("Can't read Messages", systemImage: "exclamationmark.bubble", description: Text(error))
             } else if let chat = store.panelChat {
-                ConversationView(store: store, chat: chat)
+                ConversationView(store: store, chat: chat, focus: $focus)
                     .id(chat.id)
                     .transition(.blurReplace)
             } else {
-                PeopleView(store: store)
+                PeopleView(store: store, focus: $focus)
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
@@ -29,7 +38,23 @@ struct PanelRoot: View {
         .blur(radius: store.panelShown ? 0 : 14)
         .opacity(store.panelShown ? 1 : 0)
         .onExitCommand(perform: store.hidePanel)
+        // Ready to type the moment the panel opens or switches. A field that just appeared turns focus down for a
+        // frame or two (in apps built against the macOS 26.5 SDK), so this asks each frame until it takes.
+        .task(id: ready) {
+            guard let ready else { return }
+            for _ in 0..<30 {
+                focus = ready
+                if focus == ready { return }
+                guard (try? await Task.sleep(for: .milliseconds(16))) != nil else { return }  // switched again
+            }
+        }
     }
+}
+
+/// The panel's text fields.
+enum PanelField: Hashable {
+    case search
+    case composer(Chat.ID)
 }
 
 /// Every chat, newest first, behind a search field. Return opens the top match.
@@ -37,7 +62,7 @@ struct PeopleView: View {
     let store: Store
     @State private var search = ""
     @State private var hovered: Chat.ID?
-    @FocusState private var focused: Bool
+    let focus: FocusState<PanelField?>.Binding
 
     private var matches: [Chat] {
         search.isEmpty ? store.chats : store.chats.filter { store.name($0).localizedCaseInsensitiveContains(search) }
@@ -47,7 +72,7 @@ struct PeopleView: View {
         VStack(spacing: 4) {
             TextField("Search", text: $search)
                 .textFieldStyle(.plain)
-                .focused($focused)
+                .focused(focus, equals: .search)
                 .onSubmit { if let top = matches.first { open(top) } }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(.quaternary, in: .rect(cornerRadius: 14, style: .continuous))
@@ -78,7 +103,6 @@ struct PeopleView: View {
             }
             .scrollIndicators(.never)
         }
-        .task(id: store.panelShown) { if store.panelShown { focused = true } }
     }
 
     private func open(_ chat: Chat) {
@@ -138,6 +162,7 @@ struct AccessView: View {
 struct ConversationView: View {
     let store: Store
     let chat: Chat
+    let focus: FocusState<PanelField?>.Binding
     @State private var dropping = false
     @State private var replying: Message?
     @State private var swipe: Swipe?
@@ -259,7 +284,7 @@ struct ConversationView: View {
                 .animation(.smooth(duration: 0.2), value: above)
             }
             // The thread runs on under the message box, whose glass blurs it, as in Messages.
-            .safeAreaInset(edge: .bottom, spacing: 0) { Composer(store: store, chat: chat, replying: $replying) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { Composer(store: store, chat: chat, replying: $replying, focus: focus) }
             }
         }
         .overlay {
@@ -772,8 +797,8 @@ struct Composer: View {
     let chat: Chat
     /// The message a send goes in the thread of, from a swipe or the menu's Reply.
     @Binding var replying: Message?
+    let focus: FocusState<PanelField?>.Binding
     @State private var draft = ""
-    @FocusState private var focused: Bool
     @State private var pasteMonitor: Any?
 
     /// Hovering another avatar in the menu bar previews where a click goes.
@@ -815,7 +840,7 @@ struct Composer: View {
                     // One line while empty: a group's long "Note to…" or "Switch to…" is cut short instead of
                     // wrapping, which grew the box and moved the thread each time the pointer crossed a face.
                     .lineLimit(draft.isEmpty ? 1 : 5)  // a cap, not a 1...1 range, which SwiftUI faulted on 100 times an hour
-                    .focused($focused)
+                    .focused(focus, equals: .composer(chat.id))
                     .onSubmit(sendAll)
                     .onKeyPress(.escape) {  // Esc drops the reply first, then closes the panel
                         guard replying != nil else { return .ignored }
@@ -865,9 +890,7 @@ struct Composer: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 18, style: .continuous))  // blurs the thread behind it
         .padding(10)
         .animation(.smooth(duration: 0.2), value: replying?.guid)
-        .onChange(of: replying?.guid) { if replying != nil { focused = true } }
-        // Ready to type the moment the panel opens or switches here. The panel is key by the time this runs.
-        .task(id: store.panelShown) { if store.panelShown { focused = true } }
+        .onChange(of: replying?.guid) { if replying != nil { focus.wrappedValue = .composer(chat.id) } }
         // ⌘V with files or a picture on the clipboard puts them in the box, as a drop does. Text pastes as usual.
         .onAppear {
             pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -903,7 +926,7 @@ struct Composer: View {
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         store.stage(panel.urls, for: chat.id)
-        focused = true  // for a caption
+        focus.wrappedValue = .composer(chat.id)  // for a caption
     }
 
     private func finishRecording() {
