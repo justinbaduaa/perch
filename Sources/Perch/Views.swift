@@ -114,12 +114,15 @@ struct PeopleView: View {
 struct StripMenu: View {
     let store: Store
     let chat: Chat?
+    /// Checks for a newer Perch now; nil in a build from a checkout, which doesn't update.
+    let checkForUpdates: (() -> Void)?
 
     var body: some View {
         if let chat {
             Section(store.name(chat)) { ChatMenu(store: store, chat: chat) }
             Divider()
         }
+        if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
         Button("Set Up Perch…", action: store.showSetup)
         Button("Quit Perch") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }

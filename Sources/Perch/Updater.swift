@@ -6,21 +6,54 @@ import Security
 /// GitHub for the latest release. When that's newer it downloads the release's Perch.zip and installs the app inside
 /// only if it passes this copy's own designated requirement (same bundle id, same certificate), the check macOS uses
 /// to carry Full Disk Access and the other grants over. It swaps the app in place once `idle`, then relaunches.
+/// The strip's menu can also check right away (`checkNow`).
 final class Updater {
     /// Whether a relaunch would lose nothing: no panel, send, staged file, capture or setup window.
     var idle: () -> Bool = { true }
+    /// This copy's version, or nil for a build from a checkout, which keeps Info.plist's 0.1 and never updates. Only CI
+    /// (and installs from a release) stamp a version.
+    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap { $0 == "0.1" ? nil : $0 }
+    private var checking: Task<Void, Error>?
     private let log = Logger(subsystem: "com.justinbadua.perch", category: "update")
 
     func start() {
-        // Builds from a checkout keep Info.plist's 0.1; only CI (and installs from a release) stamp a version.
-        guard let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, current != "0.1" else { return }
+        guard version != nil else { return }
         Task {
             try? await Task.sleep(for: .seconds(30))
             while true {
-                do { try await update(from: current) } catch { log.error("Update failed: \(error, privacy: .public)") }
+                do { try await check() } catch { log.error("Update failed: \(error, privacy: .public)") }
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
         }
+    }
+
+    /// Check for Updates in the strip's menu. A newer release installs and relaunches as the timed check does, otherwise
+    /// an alert says this copy is the latest or why the update failed.
+    func checkNow() {
+        guard let version else { return }
+        Task {
+            let alert = NSAlert()
+            do {
+                try await check()
+                alert.messageText = "Perch is up to date"
+                alert.informativeText = "Version \(version) is the latest."
+            } catch {
+                alert.messageText = "Perch couldn't update"
+                alert.informativeText = error.localizedDescription
+            }
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
+    /// One check at a time: a second joins the one in flight, which may be waiting for `idle`.
+    private func check() async throws {
+        if let checking { return try await checking.value }
+        guard let version else { return }
+        let task = Task { try await update(from: version) }
+        checking = task
+        defer { checking = nil }
+        try await task.value
     }
 
     /// Whether the release tagged `tag` ("v1.10") is later than `version` ("1.9").

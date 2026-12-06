@@ -98,7 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func clicked() {
         guard let button = strip.item.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
-            let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: strip.chat(in: strip.slot(at: NSEvent.mouseLocation))))
+            let chat = strip.chat(in: strip.slot(at: NSEvent.mouseLocation))
+            let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: chat, checkForUpdates: updater.version.map { _ in updater.checkNow }))
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
             return
         }
