@@ -1,8 +1,7 @@
 import ApplicationServices
 import IMessage
 
-/// Tapbacks, threaded replies and conversation actions, which Messages' AppleScript can't do. Beeper's platform-imessage drives
-/// Messages through Accessibility, its window parked on a hidden Space meanwhile; Perch needs Accessibility.
+/// Beeper controls Messages through Accessibility for tapbacks, threaded replies and chat actions.
 nonisolated enum HiddenMessages {
     /// The six classic tapbacks, in chat.db's order (type 2000 is the first), and as platform-imessage names them.
     static let tapbacks: [(emoji: String, key: String)] = [

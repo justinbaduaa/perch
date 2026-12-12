@@ -66,6 +66,7 @@ import Testing
         UPDATE message SET thread_originator_guid = 'A' WHERE ROWID = 3;
         UPDATE message SET is_read = 1 WHERE ROWID IN (1, 3);
         UPDATE message SET is_sent = 1, is_delivered = 1, date_read = 9000000000 WHERE ROWID = 2;
+        UPDATE message SET is_sent = 1 WHERE ROWID = 5;
         """
     #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
     sqlite3_close(db)
@@ -95,6 +96,37 @@ import Testing
     #expect(link.image?.path == preview.path)  // the preview file isn't shown as an attachment of its own
 
     #expect(ContactBook.key("+1 (555) 123-4567") == ContactBook.key("5551234567"))
+
+    #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .confirmed("😂"))
+    await #expect(throws: DBError.self) { try await messages.myReaction(on: rows[0], chat: chats[1]) }
+
+    func write(_ sql: String) throws {
+        var writer: OpaquePointer?
+        try #require(sqlite3_open(path, &writer) == SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        try #require(sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK)
+    }
+    try write("""
+        INSERT INTO message (ROWID, guid, date, is_from_me, associated_message_type,
+                             associated_message_guid, associated_message_emoji, is_sent, error) VALUES
+          (11, 'R4', 11000, 1, 2006, 'bp:A', '🔥', 0, 0),
+          (12, 'R5', 12000, 1, 2000, 'p:0/A', NULL, 0, 1),
+          (13, 'R6', 13000, 0, 2001, 'p:0/A', NULL, 1, 0),
+          (14, 'R7', 14000, 1, 2003, 'p:0/B', NULL, 1, 0);
+        INSERT INTO chat_message_join SELECT 1, ROWID, date FROM message WHERE ROWID >= 11;
+        """)
+    #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .sending)
+    #expect(try await messages.messages(chat: 1).first?.mine == "😂")
+    try write("UPDATE message SET is_sent = 1 WHERE ROWID = 11")
+    #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .confirmed("🔥"))
+    #expect(try await messages.messages(chat: 1).first?.mine == "🔥")
+    try write("""
+        INSERT INTO message (ROWID, guid, date, is_from_me, associated_message_type, associated_message_guid, is_sent)
+          VALUES (15, 'R8', 15000, 1, 3006, 'p:1/A', 1);
+        INSERT INTO chat_message_join VALUES (1, 15, 15000);
+        """)
+    #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .confirmed(nil))
+    #expect(try await messages.messages(chat: 1).first?.mine == nil)
 }
 
 /// A pending send stops showing once a matching row from me lands, and not before.

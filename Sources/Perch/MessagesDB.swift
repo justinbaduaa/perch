@@ -166,7 +166,7 @@ actor MessagesDB {
             WHERE cmj.chat_id = ? AND m.item_type = 0
               AND cmj.message_date >= COALESCE(
                 (SELECT message_date FROM chat_message_join WHERE chat_id = ? AND message_id = ?), 0)
-            ORDER BY cmj.message_date DESC LIMIT ?
+            ORDER BY cmj.message_date DESC, cmj.message_id DESC LIMIT ?
             """, chat, chat, from ?? -1, from == nil ? Self.threadLength : 1000) { r in
             let fromMe = r.int(3) != 0
             if r.int(7) == 0 {
@@ -178,12 +178,13 @@ actor MessagesDB {
                     message.link = preview.link
                     linkImages[message.id] = preview.image
                 }
-                if fromMe {
-                    message.receipt = r.int(16) != 0 ? .failed : r.int(15) > 0 ? .read(appleDate(r.int(15)))
-                        : r.int(14) != 0 ? .delivered : r.int(13) != 0 ? .sent : .sending
-                }
+                if fromMe { message.receipt = r.receipt(at: 13) }
                 rows.append(message)
             } else if let target = r.text(8) {
+                if fromMe {
+                    let receipt = r.receipt(at: 13)
+                    guard receipt != .failed && receipt != .sending else { return }
+                }
                 tapbacks.append((target, fromMe ? "me" : r.text(4) ?? "", r.int(7), r.text(9)))
             }
         }
@@ -216,12 +217,8 @@ actor MessagesDB {
         for t in tapbacks.reversed() {
             var target = String(t.target.split(separator: "/").last ?? "")  // "p:0/GUID" or "bp:GUID"
             if target.hasPrefix("bp:") { target.removeFirst(3) }
-            switch t.type {
-            case 2000...2006:  // the six, then 2006 for any other emoji
-                let i = Int(t.type - 2000), six = HiddenMessages.tapbacks
-                current[target, default: [:]][t.sender] = i < six.count ? six[i].emoji : t.emoji
-            case 3000...3006: current[target]?[t.sender] = nil
-            default: break
+            if Self.isTapback(t.type) {
+                current[target, default: [:]][t.sender] = Self.emoji(type: t.type, custom: t.emoji)
             }
         }
         for i in rows.indices {
@@ -230,6 +227,39 @@ actor MessagesDB {
         }
 
         return rows.filter { !$0.text.isEmpty || !$0.attachments.isEmpty }
+    }
+
+    private static func isTapback(_ type: Int64) -> Bool {
+        (2000...2006).contains(type) || (3000...3006).contains(type)
+    }
+
+    private static func emoji(type: Int64, custom: String?) -> String? {
+        if type == 2006 { return custom }
+        let index = Int(type - 2000)
+        return HiddenMessages.tapbacks.indices.contains(index) ? HiddenMessages.tapbacks[index].emoji : nil
+    }
+
+    /// Read just this bubble even after a chat switch. A missing target cannot confirm a removal.
+    func myReaction(on message: Message, chat: Chat) throws -> ReactionState {
+        var start: Int64?
+        try query("""
+            SELECT j.message_date FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
+            WHERE j.chat_id = ? AND j.message_id = ? AND m.guid = ?
+            """, chat.id, message.id, message.guid) { start = $0.int(0) }
+        guard let start else { throw DBError(message: "Message no longer available.") }
+        var state = ReactionState.confirmed(nil)
+        try query("""
+            SELECT m.associated_message_type, m.associated_message_emoji, m.is_sent, m.is_delivered, m.date_read, m.error
+            FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
+            WHERE j.chat_id = ? AND j.message_date >= ? AND m.is_from_me = 1 AND m.item_type = 0
+              AND COALESCE(m.error, 0) = 0
+              AND (m.associated_message_type BETWEEN 2000 AND 2006 OR m.associated_message_type BETWEEN 3000 AND 3006)
+              AND REPLACE(SUBSTR(m.associated_message_guid, INSTR(m.associated_message_guid, '/') + 1), 'bp:', '') = ?
+            ORDER BY j.message_date DESC, j.message_id DESC LIMIT 1
+            """, chat.id, start, message.guid) { r in
+            state = r.receipt(at: 2) == .sending ? .sending : .confirmed(Self.emoji(type: r.int(0), custom: r.text(1)))
+        }
+        return state
     }
 
     private func query(_ sql: String, _ args: any Bindable..., row: (Row) -> Void) throws {
@@ -260,6 +290,13 @@ nonisolated extension String: Bindable {
 
 nonisolated private struct Row {
     let stmt: OpaquePointer
+    /// The four consecutive columns is_sent, is_delivered, date_read and error.
+    func receipt(at start: Int32) -> Receipt {
+        if int(start + 3) != 0 { return .failed }
+        if int(start + 2) > 0 { return .read(appleDate(int(start + 2))) }
+        if int(start + 1) != 0 { return .delivered }
+        return int(start) != 0 ? .sent : .sending
+    }
     func int(_ i: Int32) -> Int64 { sqlite3_column_int64(stmt, i) }
     func text(_ i: Int32) -> String? { sqlite3_column_text(stmt, i).map { String(cString: $0) } }
     func data(_ i: Int32) -> Data? {

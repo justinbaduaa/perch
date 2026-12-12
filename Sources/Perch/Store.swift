@@ -40,8 +40,7 @@ struct Pending: Identifiable {
     private(set) var sendError: String?
     /// Files waiting in each chat's message box for Send.
     private(set) var drafts: [Int64: [URL]] = [:]
-    /// My tapback on a message while it's on its way (nil value: being removed), shown until chat.db has it.
-    private(set) var tapbacks: [String: String?] = [:]
+    let reactions = Reactions()
     /// Messages' row of recent emoji tapbacks. Picking one sends it through Messages, which adds a row, so it's read
     /// again whenever chat.db changes.
     private(set) var recentEmoji: [String] = []
@@ -94,7 +93,6 @@ struct Pending: Identifiable {
             if let file { stage([file], for: id) }  // a finished capture waits for Send
             if let chat = chats.first(where: { $0.id == id }) { showPanel(chat) }
         }
-        Task { await contacts.load() }
         Task {
             let requests = await UNUserNotificationCenter.current().pendingNotificationRequests()
             for r in requests {
@@ -190,7 +188,7 @@ struct Pending: Identifiable {
         }
     }
 
-    /// Runs a change through the hidden copy of Messages. If it fails, undoes what Perch already showed and says why.
+    /// Runs a change in Messages. If it fails, undoes what Perch already showed and says why.
     private func inMessages(_ change: @escaping () async throws -> Void, undo: @escaping () -> Void) {
         Task {
             do {
@@ -239,8 +237,7 @@ struct Pending: Identifiable {
         MessagesApp.open(chat)
     }
 
-    /// Shows the send in the thread at once, then hands it to Messages, or to the hidden copy for a reply, once the
-    /// sends before it have gone. Returns false if it failed.
+    /// Show the bubble immediately, then wait for earlier sends before handing it to Messages.
     @discardableResult
     func send(_ text: String = "", file: URL? = nil, to chat: Chat, replyingTo original: Message? = nil) async -> Bool {
         let p = Pending(id: nextPendingID, chatID: chat.id, text: text, file: file, replyTo: original?.guid)
@@ -296,23 +293,28 @@ struct Pending: Identifiable {
         return text.isEmpty ? true : await send(text, to: chat, replyingTo: original)
     }
 
-    /// My tapback on `message`, counting one on its way.
-    func mine(_ message: Message) -> String? { tapbacks[message.guid] ?? message.mine }
-
-    /// Picking the tapback you already gave takes it off, as in Messages; any other replaces it.
     func react(_ emoji: String, to message: Message, in chat: Chat) {
-        let on = mine(message) != emoji
-        withAnimation(.smooth) { tapbacks[message.guid] = .some(on ? emoji : nil) }
-        Task {
-            do {
-                try await HiddenMessages.react(emoji, on: on, message: message.guid, chat: chat.guid)
-                sendError = nil
-                try? await Task.sleep(for: .seconds(30))  // chat.db shows it long before; if it never does, show what it says
-                if tapbacks[message.guid] == .some(on ? emoji : nil) { withAnimation(.smooth) { _ = tapbacks.removeValue(forKey: message.guid) } }
-            } catch {
-                sendError = error.sentence
-                withAnimation(.smooth) { _ = tapbacks.removeValue(forKey: message.guid) }
-            }
+        setReaction(reactions.mine(message) == emoji ? nil : emoji, on: message, in: chat)
+    }
+
+    func retryReaction(on message: Message, in chat: Chat) {
+        guard let change = reactions.changes[message.guid], change.phase != .sending else { return }
+        setReaction(change.desired, on: message, in: chat)
+    }
+
+    private func setReaction(_ desired: String?, on message: Message, in chat: Chat) {
+        reactions.set(desired, for: message.guid) {
+            guard let db = self.db else { throw DBError(message: "Messages is unavailable.") }
+            return try await db.myReaction(on: message, chat: chat)
+        } send: { emoji, on in
+            try await HiddenMessages.react(emoji, on: on, message: message.guid, chat: chat.guid)
+        } confirmed: { mine in
+            guard let index = self.threads[chat.id]?.firstIndex(where: { $0.guid == message.guid }),
+                  var row = self.threads[chat.id]?[index], row.mine != mine else { return }
+            if let old = row.mine, let i = row.reactions.firstIndex(of: old) { row.reactions.remove(at: i) }
+            if let mine { row.reactions.append(mine) }
+            row.mine = mine
+            self.threads[chat.id]?[index] = row
         }
     }
 
@@ -378,7 +380,7 @@ struct Pending: Identifiable {
                 if pending.contains(where: { $0.chatID == id && $0.landed(in: thread) }) {
                     pending.removeAll { $0.chatID == id && $0.landed(in: thread) }
                 }
-                tapbacks = tapbacks.filter { guid, mine in thread.first { $0.guid == guid }.map { $0.mine != mine } ?? true }
+                reactions.reconcile(thread)
             }
             if panelShown { markSeen(panelChat) }  // arrived while open, so read
         } catch {

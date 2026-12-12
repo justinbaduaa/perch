@@ -1,0 +1,95 @@
+import Testing
+@testable import Perch
+
+@Test func setupNeedsOnlyReadingAndSending() {
+    #expect(SetupStep(granted: []) == .read)
+    #expect(SetupStep(granted: [.messages, .contacts, .microphone]) == .read)
+    #expect(SetupStep(granted: [.fullDisk]) == .send)
+    #expect(SetupStep(granted: [.fullDisk, .messages]) == .ready)
+    #expect(SetupStep.read.opensOnLaunch(dismissed: true))
+    #expect(SetupStep.send.opensOnLaunch(dismissed: false))
+    #expect(!SetupStep.ready.opensOnLaunch(dismissed: false))
+}
+
+@Test func retryChecksForALateReactionBeforeToggling() async {
+    let reactions = Reactions()
+    var saved: String?
+    var sends = 0
+    var confirmed: [String?] = []
+    func pick() async {
+        await reactions.set("👍", for: "A", read: { .confirmed(saved) },
+                            send: { _, _ in sends += 1 }, confirmed: { confirmed.append($0) }, waits: [])?.value
+    }
+
+    await pick()
+    #expect(reactions.changes["A"]?.phase == .unconfirmed)
+    #expect(confirmed.isEmpty)
+    saved = "👍"
+    await pick()
+    #expect(sends == 1)
+    #expect(confirmed == ["👍"])
+    #expect(reactions.changes.isEmpty)
+}
+
+@Test func timeoutAfterSavingARemovalStillSucceeds() async {
+    let reactions = Reactions()
+    var saved: String? = "🔥"
+    var confirmed = false
+    await reactions.set(nil, for: "A", read: { .confirmed(saved) }, send: { emoji, on in
+        #expect(emoji == "🔥" && !on)
+        saved = nil
+        throw DBError(message: "Timed out")
+    }, confirmed: { confirmed = $0 == nil }, waits: [])?.value
+    #expect(confirmed)
+    #expect(reactions.changes.isEmpty)
+}
+
+@Test func onlyTheLatestPickSurvivesAnEarlierFailure() async {
+    let reactions = Reactions()
+    var saved: String?
+    var sends: [String] = []
+    var confirmed: [String?] = []
+    func pick(_ emoji: String) -> Task<Void, Never>? {
+        reactions.set(emoji, for: "A", read: { .confirmed(saved) }, send: { value, _ in
+            sends.append(value)
+            if value == "👍" {
+                #expect(reactions.busy)
+                #expect(pick("😂") == nil)
+                #expect(pick("🔥") == nil)
+                throw DBError(message: "Timed out")
+            }
+            saved = value
+        }, confirmed: { confirmed.append($0) }, waits: [])
+    }
+
+    await pick("👍")?.value
+    #expect(sends == ["👍", "🔥"])
+    #expect(confirmed == ["🔥"])
+    #expect(!reactions.busy)
+}
+
+@Test func deniedAccessibilityKeepsTheActionOnItsBubble() async {
+    let reactions = Reactions()
+    await reactions.set("👍", for: "A", read: { .confirmed(nil) }, send: { _, _ in
+        throw HiddenMessages.Failure(errorDescription: "Allow Accessibility")
+    }, confirmed: { _ in Issue.record("Unsent reaction was confirmed") }, waits: [])?.value
+    #expect(reactions.changes["A"]?.phase == .needsAccess)
+    #expect(!reactions.busy)
+    var other = Message(id: 2, guid: "B", date: .now, fromMe: false, sender: nil, text: "Other")
+    other.mine = "👍"
+    reactions.reconcile([other])
+    #expect(reactions.changes["A"]?.phase == .needsAccess)
+}
+
+@Test func waitsForMessagesToFinishSavingBeforeChangingTheReaction() async {
+    let reactions = Reactions()
+    var reads: [ReactionState] = [.sending, .confirmed("👍"), .sending, .confirmed("🔥")]
+    var sends: [String] = []
+    var confirmed: [String?] = []
+    await reactions.set("🔥", for: "A", read: { reads.removeFirst() }, send: { emoji, on in
+        #expect(on && reads.count == 2)
+        sends.append(emoji)
+    }, confirmed: { confirmed.append($0) }, waits: [.zero])?.value
+    #expect(sends == ["🔥"])
+    #expect(confirmed == ["🔥"])
+}

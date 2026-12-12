@@ -5,8 +5,8 @@ let package = Package(
     name: "Perch",
     platforms: [.macOS(.v26)],
     dependencies: [
-        // Beeper's iMessage automation: tapbacks, which have no public API, through a hidden copy of Messages.
-        .package(url: "https://github.com/beeper/platform-imessage.git", exact: "0.26.0"),
+        // Reactions and replies use Messages through Accessibility.
+        .package(url: "https://github.com/beeper/platform-imessage.git", exact: "0.26.8"),
     ],
     targets: [
         .executableTarget(

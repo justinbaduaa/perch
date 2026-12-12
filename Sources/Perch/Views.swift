@@ -466,6 +466,9 @@ struct MessageRow: View, Equatable {
                     }
                     .offset(x: message.fromMe ? -10 : 10, y: -12)
                 }
+                if let change = store.reactions.changes[message.guid] {
+                    reactionStatus(change)
+                }
                 if let when = store.reminders[message.guid], when > .now {
                     Label("Reminder \(inline.string(from: when))", systemImage: "bell.fill")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -496,7 +499,26 @@ struct MessageRow: View, Equatable {
             && a.swipe == b.swipe && a.receipt == b.receipt && a.isPending == b.isPending
     }
 
-    private var mine: String? { store.mine(message) }
+    private var mine: String? { store.reactions.mine(message) }
+
+    private func reactionStatus(_ change: Reactions.Change) -> some View {
+        HStack(spacing: 6) {
+            switch change.phase {
+            case .sending:
+                Text(change.desired == nil ? "Removing reaction…" : "Sending reaction…")
+                    .foregroundStyle(.secondary)
+            case .unconfirmed:
+                Text(change.desired.map { "Couldn't confirm \($0)" } ?? "Couldn't confirm removal")
+                Button("Retry") { store.retryReaction(on: message, in: chat) }
+            case .needsAccess:
+                Button("Allow Accessibility") { NSWorkspace.shared.open(Access.accessibility.settings) }
+                Button("Retry") { store.retryReaction(on: message, in: chat) }
+            }
+        }
+        .font(.caption)
+        .buttonStyle(.link)
+        .padding(.horizontal, 4)
+    }
 
     /// The row under the six, as in Messages: my custom tapback first, if I have one, then my recent emoji, five in all.
     private var recent: [String] {

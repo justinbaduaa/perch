@@ -42,14 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.start()
         strip.update()
         updater.idle = { [unowned self] in
-            !store.panelShown && setup == nil && store.pending.isEmpty && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
+            !store.panelShown && setup == nil && store.pending.isEmpty && !store.reactions.busy
+                && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
         }
         updater.start()
         Task {
-            // Nothing works without Full Disk Access, so a new Mac opens on setup. After that, until it's closed once.
             await permissions.refresh()
             let dismissed = UserDefaults.standard.bool(forKey: "setUp")
-            if !permissions.granted.contains(.fullDisk) || !dismissed && !permissions.missing.isEmpty { showSetup() }
+            if permissions.step.opensOnLaunch(dismissed: dismissed) { showSetup() }
         }
 
         // The status button is drawn outside this process, so tracking areas on it never fire; watch the pointer instead.
@@ -111,11 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Setup
 
-    /// Every grant on one screen. It floats so Perch can be dragged from it into a list in Settings.
+    /// Stay above Settings so the app icon can be dragged into Full Disk Access.
     private func showSetup() {
         hidePanel()
         if setup == nil {
-            let host = NSHostingView(rootView: SetupView(permissions: permissions) { [unowned self] in setup?.close() })
+            let host = NSHostingView(rootView: SetupView(permissions: permissions) { [unowned self] in
+                setup?.close()
+                show(nil)
+            })
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
             window.titlebarAppearsTransparent = true
@@ -133,10 +136,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setup?.makeKeyAndOrderFront(nil)
     }
 
-    /// Closing setup, by Later, Done or its close button, stops it opening at launch while Full Disk Access is on.
+    /// Remember an explicit dismissal once chats are readable. A restart during the first step resumes setup.
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === setup else { return }
-        UserDefaults.standard.set(true, forKey: "setUp")
+        if permissions.step != .read { UserDefaults.standard.set(true, forKey: "setUp") }
         setup = nil  // its view's refresh loop ends with it
     }
 
