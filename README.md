@@ -10,13 +10,14 @@ Download [Perch.dmg](https://github.com/justinbaduaa/perch/releases/latest/downl
 
 Perch updates itself. Every 6 hours it checks GitHub for a newer release, and when there is one it installs it while the panel is closed and relaunches. It only installs a copy signed with Perch's certificate, so permissions carry over. Builds from a checkout (version 0.1) never update.
 
-The first launch opens Set up Perch, which lists every permission with its own Allow button and ticks each one off as macOS grants it, so no feature stops to ask later. Allow All runs every prompt macOS can show there, one after another.
+Setup has two steps. Perch skips permissions you already granted and moves to the next step as soon as macOS reports the change.
 
-- **Full Disk Access** reads `~/Library/Messages/chat.db`. macOS has no prompt for it: Open Settings, then drag Perch from the window into the list.
-- **Contacts** for names and photos, **Messages** (Automation) to send, **Accessibility** for reactions, replies and chat actions, **Notifications** for Remind me, and **Microphone** for voice notes.
-- **Screen Recording** is listed only without CleanShot X, which captures for Perch otherwise.
+1. **Read conversations.** Click Open Settings and turn on Perch under Full Disk Access. If Perch is missing, drag the icon from the setup window into the list.
+2. **Send messages.** Click Allow Messages and approve the macOS prompt. If you denied it earlier, Open Settings takes you to Automation. Expand Perch and turn on Messages.
 
-Setup opens at every launch until Full Disk Access is on, and until you close it once. Right-click the menu bar for Set Up Perch… to see it again.
+Click Open Chats to start. Contacts is optional and adds names and photos. Perch asks for Accessibility when you first react, reply in a thread or change a conversation in Messages. Voice notes ask for the microphone, reminders ask for notifications, and captures ask for Screen Recording unless you use CleanShot X.
+
+Right-click the menu bar strip and choose Set Up Perch… to revisit setup. The Permissions menu on the last screen lets you review each grant.
 
 These grants survive updates because every build is signed with Perch's own certificate, `~/.config/perch/perch.p12`. Without that file `build.sh` signs ad-hoc, and each build asks again.
 
@@ -44,11 +45,11 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 - Scrolled up in a thread, a blue See more button sits above the message box; click it to scroll back down to the newest message.
 - Click anywhere on a voice note to play or pause it. One plays at a time, and closing the panel stops it.
 - Links show as cards with the page's picture, title and site, read from the preview Messages saved, so Perch fetches nothing itself. Click one to open it.
-- Reactions sit in circles on the bubble's top corner, yours in blue.
+- Your reaction appears in blue on the bubble. Perch shows "Sending reaction…" until Messages records the change. If Perch can't confirm it, click Retry under that message. Perch checks first so a late confirmation won't make a retry undo your reaction.
 - Four or more photos in one message sit in a stack under their count, as in Messages; click the count to open them out into a grid. Clicking a photo zooms it into Quick Look; the arrow keys step through the chat's media. Drag a photo out to copy the file.
 - Double-click a message to react: ❤️ 👍 👎 😂 ‼️ ❓, then your five most recent emoji (the same row as Messages) and a smiley for any other. Your current one takes it off. Custom emoji go out in the default skin tone. Right-click for the same reactions, Reply, Copy, Share, Show in Finder, Forward to and Remind me. A reminder shows under its message until it fires.
 - Swipe their message right or yours left with two fingers, past the arrow, to reply in its thread. The message shows above the text field; × or Esc cancels. Replies show the message they answer above them.
-- Reactions, replies, read state, Hide Alerts and Delete go through [Beeper's platform-imessage](https://github.com/beeper/platform-imessage), which drives Messages through Accessibility without bringing its window up.
+- Reactions, replies, read state, Hide Alerts and Delete go through [Beeper's platform-imessage](https://github.com/beeper/platform-imessage), which controls Messages through Accessibility.
 - Right-click the menu bar item to quit.
 - The expand button, and Open in Messages, open the thread in Messages, group chats included. Reduce Motion skips the grow and spread animations.
 

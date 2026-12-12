@@ -4,7 +4,7 @@ import Contacts
 import SwiftUI
 import UserNotifications
 
-/// What Perch asks macOS for. Each feature works the first time once these are granted, instead of stopping to ask.
+/// Only reading conversations and sending messages belong in the first-run flow.
 enum Access: CaseIterable, Identifiable {
     case fullDisk, contacts, messages, accessibility, notifications, microphone, screen
 
@@ -19,18 +19,6 @@ enum Access: CaseIterable, Identifiable {
         case .notifications: "Notifications"
         case .microphone: "Microphone"
         case .screen: "Screen Recording"
-        }
-    }
-
-    var reason: String {
-        switch self {
-        case .fullDisk: "Read your conversations"
-        case .contacts: "Names and photos"
-        case .messages: "Send for you"
-        case .accessibility: "Reactions, replies and chat actions"
-        case .notifications: "Remind me"
-        case .microphone: "Voice notes"
-        case .screen: "Screenshots and recordings"
         }
     }
 
@@ -65,7 +53,20 @@ enum Access: CaseIterable, Identifiable {
     }
 }
 
-/// Which grants Perch has, checked live while the setup window is open.
+enum SetupStep {
+    case read, send, ready
+
+    init(granted: Set<Access>) {
+        if !granted.contains(.fullDisk) { self = .read }
+        else if !granted.contains(.messages) { self = .send }
+        else { self = .ready }
+    }
+
+    func opensOnLaunch(dismissed: Bool) -> Bool {
+        self == .read || self == .send && !dismissed
+    }
+}
+
 @Observable final class Permissions {
     private(set) var granted: Set<Access> = []
     /// Contacts were just allowed, so names and photos can load.
@@ -73,19 +74,29 @@ enum Access: CaseIterable, Identifiable {
     /// Prompted for since launch.
     @ObservationIgnored private var asked: Set<Access> = []
 
-    var needed: [Access] { Access.allCases.filter { $0 != .screen || !Recorder.usesCleanShot } }
+    var available: [Access] { Access.allCases.filter { $0 != .screen || !Recorder.usesCleanShot } }
 
-    var missing: [Access] { needed.filter { !granted.contains($0) } }
+    var step: SetupStep { SetupStep(granted: granted) }
+    private(set) var requesting = false
+    private(set) var automationDenied = false
+    @ObservationIgnored private var revision = 0
 
     func refresh() async {
+        guard !requesting else { return }
+        revision += 1
+        let check = revision
         var now: Set<Access> = []
         if MessagesDB.readable { now.insert(.fullDisk) }
         if CNContactStore.authorizationStatus(for: .contacts) == .authorized { now.insert(.contacts) }
-        if await Self.messages(ask: false) == noErr { now.insert(.messages) }
+        let status = await Self.messages(ask: false)
+        if status == noErr { now.insert(.messages) }
         if AXIsProcessTrusted() { now.insert(.accessibility) }
         if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized { now.insert(.notifications) }
         if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { now.insert(.microphone) }
-        if CGPreflightScreenCaptureAccess() { now.insert(.screen) }
+        if !Recorder.usesCleanShot && CGPreflightScreenCaptureAccess() { now.insert(.screen) }
+        guard check == revision else { return }
+        automationDenied = status == OSStatus(errAEEventNotPermitted)
+        if now.contains(.contacts), !granted.contains(.contacts) { onContacts() }
         if now != granted { withAnimation(.smooth(duration: 0.25)) { granted = now } }
     }
 
@@ -93,6 +104,9 @@ enum Access: CaseIterable, Identifiable {
     /// grant refused before, which macOS won't prompt for again, and for a second press on a grant whose prompt
     /// only points to Settings.
     func request(_ access: Access) async {
+        guard !requesting else { return }
+        requesting = true
+        revision += 1
         let refused = await refused(access)
         if access == .fullDisk || asked.contains(access) && access.inSettings || refused {
             NSWorkspace.shared.open(access.settings)
@@ -100,7 +114,7 @@ enum Access: CaseIterable, Identifiable {
             asked.insert(access)
             switch access {
             case .fullDisk: break
-            case .contacts: if (try? await CNContactStore().requestAccess(for: .contacts)) == true { onContacts() }
+            case .contacts: _ = try? await CNContactStore().requestAccess(for: .contacts)
             case .messages: _ = await Self.messages(ask: true)
             case .accessibility:
                 let prompt = ["AXTrustedCheckOptionPrompt": true] as CFDictionary  // kAXTrustedCheckOptionPrompt, which Swift 6 flags as shared state
@@ -110,6 +124,7 @@ enum Access: CaseIterable, Identifiable {
             case .screen: _ = CGRequestScreenCaptureAccess()
             }
         }
+        requesting = false
         await refresh()
     }
 
@@ -121,13 +136,6 @@ enum Access: CaseIterable, Identifiable {
         case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .denied
         default: false
         }
-    }
-
-    /// Every prompt macOS can show over the window, one after another, then Settings for the first grant that
-    /// needs it.
-    func requestAll() async {
-        for access in missing where !access.inSettings { await request(access) }
-        if let next = missing.first(where: \.inSettings) { await request(next) }
     }
 
     /// Whether Perch may control Messages, which is how plain sends go out. Asking needs Messages running.
@@ -150,85 +158,103 @@ enum Access: CaseIterable, Identifiable {
     }
 }
 
-/// Every grant on one screen, each with its own button, checked off as macOS reports it.
 struct SetupView: View {
     let permissions: Permissions
-    let close: () -> Void
+    let openChats: () -> Void
 
     var body: some View {
-        let needed = permissions.needed, missing = permissions.missing
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Set up Perch").font(.title2.weight(.bold))
-                    Text("Allow these once and nothing asks again.").font(.caption).foregroundStyle(.secondary)
+        SetupPage(step: permissions.step, automationDenied: permissions.automationDenied, granted: permissions.granted,
+                  available: permissions.available, request: { access in Task { await permissions.request(access) } },
+                  openChats: openChats)
+            .disabled(permissions.requesting)
+            .task {
+                while !Task.isCancelled {
+                    await permissions.refresh()
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
             }
-            .padding(.bottom, 22)
-            VStack(spacing: 2) {
-                ForEach(needed) { access in
-                    row(access, next: access == missing.first)
-                }
-            }
-            HStack(spacing: 6) {
-                Text("\(needed.count - missing.count) of \(needed.count)")
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                Spacer()
-                if missing.isEmpty {
-                    Button("Done", action: close).buttonStyle(.borderedProminent)
-                } else {
-                    Button("Later", action: close).buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 10)
-                    Button("Allow All") { Task { await permissions.requestAll() } }.buttonStyle(.borderedProminent)
-                }
-            }
-            .controlSize(.large)
-            .padding([.horizontal, .top], 12)
-            .padding(.top, 8)
-        }
-        .padding(.horizontal, 24).padding(.top, 6).padding(.bottom, 22)  // the top already clears the title bar
-        .frame(width: 420)
-        .task {
-            while !Task.isCancelled {  // grants change in Settings, outside Perch
-                await permissions.refresh()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
     }
+}
 
-    private func row(_ access: Access, next: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: access.symbol).font(.system(size: 16)).foregroundStyle(.white.opacity(0.8)).frame(width: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(access.title).font(.callout.weight(.semibold))
-                    Text(access.reason).font(.caption).foregroundStyle(.secondary)
-                }
+struct SetupPage: View {
+    let step: SetupStep
+    let automationDenied: Bool
+    let granted: Set<Access>
+    let available: [Access]
+    let request: (Access) -> Void
+    let openChats: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40)
+                Text("Perch").font(.headline)
                 Spacer()
-                if permissions.granted.contains(access) {
-                    Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.white, .green)
-                        .transition(.scale.combined(with: .opacity))
-                } else {
-                    Button(access == .fullDisk ? "Open Settings" : "Allow") { Task { await permissions.request(access) } }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                if step != .ready {
+                    Text(step == .read ? "1 of 2" : "2 of 2").monospacedDigit()
                 }
             }
-            if access == .fullDisk && !permissions.granted.contains(.fullDisk) {
-                // Full Disk Access has no prompt: Perch goes in the pane's list by hand, and a drag from here does it.
+
+            switch step {
+            case .read:
+                Text("See your conversations").font(.title.weight(.semibold))
+                Text("Open Full Disk Access and turn on Perch so it can read Messages on this Mac.")
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 26, height: 26)
-                    Text("Drag Perch into the list").font(.caption.weight(.medium))
-                    Spacer()
-                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32)
+                    Text("Perch missing? Drag this icon into the list.").font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                 .contentShape(.rect)
                 .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
-                .padding(.leading, 40)
+                Spacer(minLength: 0)
+                primary("Open Settings") { request(.fullDisk) }
+            case .send:
+                Text("Send with Messages").font(.title.weight(.semibold))
+                Text(automationDenied
+                     ? "In Automation, expand Perch and turn on Messages. This lets Perch send texts and files."
+                     : "Allow Perch to control Messages so you can send texts and files from the menu bar.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                primary(automationDenied ? "Open Settings" : "Allow Messages") { request(.messages) }
+            case .ready:
+                Text("You're ready").font(.title.weight(.semibold))
+                Text("Click a face in the menu bar to open a chat. Click ••• to search your conversations.")
+                    .fixedSize(horizontal: false, vertical: true)
+                if !granted.contains(.contacts) {
+                    Button("Allow Contacts for names and photos (optional)") { request(.contacts) }
+                        .buttonStyle(.link)
+                }
+                Spacer(minLength: 0)
+                HStack {
+                    Menu("Permissions") {
+                        ForEach(available) { access in
+                            Button {
+                                if granted.contains(access) { NSWorkspace.shared.open(access.settings) }
+                                else { request(access) }
+                            } label: {
+                                Label(access.title, systemImage: granted.contains(access) ? "checkmark" : access.symbol)
+                            }
+                        }
+                    }
+                    .fixedSize()
+                    primary("Open Chats", action: openChats)
+                }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(next ? .white.opacity(0.06) : .clear, in: .rect(cornerRadius: 14, style: .continuous))
+        .lineSpacing(2)
+        .padding(.horizontal, 26).padding(.top, 30).padding(.bottom, 24)
+        .frame(width: 400, height: 312, alignment: .topLeading)
+    }
+
+    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+        HStack {
+            Spacer()
+            Button(title, action: action).buttonStyle(.borderedProminent).controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+        }
     }
 }
