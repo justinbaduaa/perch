@@ -4,9 +4,11 @@ import Contacts
 import SwiftUI
 import UserNotifications
 
-/// Only reading conversations and sending messages belong in the first-run flow.
 enum Access: CaseIterable, Identifiable {
-    case fullDisk, contacts, messages, accessibility, notifications, microphone, screen
+    case fullDisk, messages, contacts, accessibility, microphone, notifications, screen
+
+    static let required: [Access] = [.fullDisk, .messages]
+    static let optional = allCases.filter { !required.contains($0) }
 
     var id: Self { self }
 
@@ -22,6 +24,18 @@ enum Access: CaseIterable, Identifiable {
         }
     }
 
+    var purpose: String {
+        switch self {
+        case .fullDisk: "Read conversations on this Mac"
+        case .messages: "Send messages and files"
+        case .contacts: "Show names and photos"
+        case .accessibility: "React, reply and manage chats"
+        case .microphone: "Record voice notes"
+        case .notifications: "Get message reminders"
+        case .screen: "Take screenshots and record your screen"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .fullDisk: "lock"
@@ -33,9 +47,6 @@ enum Access: CaseIterable, Identifiable {
         case .screen: "record.circle"
         }
     }
-
-    /// Asked for in Settings rather than in a prompt over the window.
-    var inSettings: Bool { self == .fullDisk || self == .accessibility || self == .screen }
 
     /// Its pane in System Settings, where a refused grant can be changed.
     var settings: URL {
@@ -67,75 +78,85 @@ enum SetupStep {
     }
 }
 
-@Observable final class Permissions {
-    private(set) var granted: Set<Access> = []
-    /// Contacts were just allowed, so names and photos can load.
-    @ObservationIgnored var onContacts: () -> Void = {}
-    /// Prompted for since launch.
-    @ObservationIgnored private var asked: Set<Access> = []
+struct SetupState: Equatable {
+    enum Action { case allow, settings, granted, cleanShot }
 
-    var available: [Access] { Access.allCases.filter { $0 != .screen || !Recorder.usesCleanShot } }
+    var granted: Set<Access> = []
+    var needsSettings: Set<Access> = []
+    var usesCleanShot = false
 
     var step: SetupStep { SetupStep(granted: granted) }
+
+    func action(for access: Access) -> Action {
+        if access == .screen && usesCleanShot { return .cleanShot }
+        if granted.contains(access) { return .granted }
+        return access == .fullDisk || needsSettings.contains(access) ? .settings : .allow
+    }
+}
+
+@Observable final class Permissions {
+    private(set) var state = SetupState(usesCleanShot: Recorder.usesCleanShot)
+    /// After the first prompt, these permissions can only be changed in Settings.
+    @ObservationIgnored private var promptedInSettings: Set<Access> = []
+
+    var step: SetupStep { state.step }
     private(set) var requesting = false
-    private(set) var automationDenied = false
     @ObservationIgnored private var revision = 0
 
     func refresh() async {
         guard !requesting else { return }
         revision += 1
         let check = revision
-        var now: Set<Access> = []
-        if MessagesDB.readable { now.insert(.fullDisk) }
-        if CNContactStore.authorizationStatus(for: .contacts) == .authorized { now.insert(.contacts) }
+        var now = SetupState(needsSettings: promptedInSettings, usesCleanShot: Recorder.usesCleanShot)
+        if MessagesDB.readable { now.granted.insert(.fullDisk) }
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized: now.granted.insert(.contacts)
+        case .notDetermined: break
+        default: now.needsSettings.insert(.contacts)
+        }
         let status = await Self.messages(ask: false)
-        if status == noErr { now.insert(.messages) }
-        if AXIsProcessTrusted() { now.insert(.accessibility) }
-        if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized { now.insert(.notifications) }
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { now.insert(.microphone) }
-        if !Recorder.usesCleanShot && CGPreflightScreenCaptureAccess() { now.insert(.screen) }
+        if status == noErr { now.granted.insert(.messages) }
+        if status == OSStatus(errAEEventNotPermitted) { now.needsSettings.insert(.messages) }
+        if AXIsProcessTrusted() { now.granted.insert(.accessibility) }
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .authorized: now.granted.insert(.notifications)
+        case .denied: now.needsSettings.insert(.notifications)
+        default: break
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: now.granted.insert(.microphone)
+        case .notDetermined: break
+        default: now.needsSettings.insert(.microphone)
+        }
+        if !now.usesCleanShot && CGPreflightScreenCaptureAccess() { now.granted.insert(.screen) }
         guard check == revision else { return }
-        automationDenied = status == OSStatus(errAEEventNotPermitted)
-        if now.contains(.contacts), !granted.contains(.contacts) { onContacts() }
-        if now != granted { withAnimation(.smooth(duration: 0.25)) { granted = now } }
+        if now != state { state = now }
     }
 
-    /// The first press shows macOS's prompt. Settings opens instead for Full Disk Access, which has none, for a
-    /// grant refused before, which macOS won't prompt for again, and for a second press on a grant whose prompt
-    /// only points to Settings.
     func request(_ access: Access) async {
         guard !requesting else { return }
+        guard state.action(for: access) == .allow else {
+            NSWorkspace.shared.open(access.settings)
+            return
+        }
         requesting = true
         revision += 1
-        let refused = await refused(access)
-        if access == .fullDisk || asked.contains(access) && access.inSettings || refused {
-            NSWorkspace.shared.open(access.settings)
-        } else {
-            asked.insert(access)
-            switch access {
-            case .fullDisk: break
-            case .contacts: _ = try? await CNContactStore().requestAccess(for: .contacts)
-            case .messages: _ = await Self.messages(ask: true)
-            case .accessibility:
-                let prompt = ["AXTrustedCheckOptionPrompt": true] as CFDictionary  // kAXTrustedCheckOptionPrompt, which Swift 6 flags as shared state
-                _ = AXIsProcessTrustedWithOptions(prompt)  // also lists Perch in the pane, switched off
-            case .notifications: _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-            case .microphone: _ = await AVCaptureDevice.requestAccess(for: .audio)
-            case .screen: _ = CGRequestScreenCaptureAccess()
-            }
+        switch access {
+        case .fullDisk: break
+        case .contacts: _ = try? await CNContactStore().requestAccess(for: .contacts)
+        case .messages: _ = await Self.messages(ask: true)
+        case .accessibility:
+            promptedInSettings.insert(access)
+            let prompt = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(prompt)
+        case .notifications: _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        case .microphone: _ = await AVCaptureDevice.requestAccess(for: .audio)
+        case .screen:
+            promptedInSettings.insert(access)
+            _ = CGRequestScreenCaptureAccess()
         }
         requesting = false
         await refresh()
-    }
-
-    private func refused(_ access: Access) async -> Bool {
-        switch access {
-        case .contacts: CNContactStore.authorizationStatus(for: .contacts) == .denied
-        case .messages: await Self.messages(ask: false) == OSStatus(errAEEventNotPermitted)
-        case .notifications: await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
-        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .denied
-        default: false
-        }
     }
 
     /// Whether Perch may control Messages, which is how plain sends go out. Asking needs Messages running.
@@ -158,16 +179,24 @@ enum SetupStep {
     }
 }
 
+enum SetupTab { case permissions, appearance }
+
 struct SetupView: View {
     let permissions: Permissions
+    @Bindable var store: Store
     let openChats: () -> Void
 
     var body: some View {
-        SetupPage(step: permissions.step, automationDenied: permissions.automationDenied, granted: permissions.granted,
-                  available: permissions.available, request: { access in Task { await permissions.request(access) } },
-                  openChats: openChats)
+        SetupPage(state: permissions.state, tab: $store.setupTab, appearance: $store.appearance,
+                  contacts: store.contacts, request: { access in
+                      Task {
+                          await permissions.request(access)
+                          if access == .contacts { store.contacts.refresh() }
+                      }
+                  }, openChats: openChats)
             .disabled(permissions.requesting)
-            .task {
+            .task(id: store.setupTab) {
+                guard store.setupTab == .permissions else { return }
                 while !Task.isCancelled {
                     await permissions.refresh()
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -177,84 +206,120 @@ struct SetupView: View {
 }
 
 struct SetupPage: View {
-    let step: SetupStep
-    let automationDenied: Bool
-    let granted: Set<Access>
-    let available: [Access]
+    let state: SetupState
+    @Binding var tab: SetupTab
+    @Binding var appearance: PerchAppearance
+    let contacts: ContactBook
     let request: (Access) -> Void
     let openChats: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40)
-                Text("Perch").font(.headline)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
+                Text(perchName).font(.title2.bold())
                 Spacer()
-                if step != .ready {
-                    Text(step == .read ? "1 of 2" : "2 of 2").monospacedDigit()
+                Picker("Settings", selection: $tab) {
+                    Text("Permissions").tag(SetupTab.permissions)
+                    Text("Appearance").tag(SetupTab.appearance)
                 }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
+            .padding(.bottom, 18)
 
-            switch step {
-            case .read:
-                Text("See your conversations").font(.title.weight(.semibold))
-                Text("Open Full Disk Access and turn on Perch so it can read Messages on this Mac.")
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32)
-                    Text("Perch missing? Drag this icon into the list.").font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                .contentShape(.rect)
-                .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
-                Spacer(minLength: 0)
-                primary("Open Settings") { request(.fullDisk) }
-            case .send:
-                Text("Send with Messages").font(.title.weight(.semibold))
-                Text(automationDenied
-                     ? "In Automation, expand Perch and turn on Messages. This lets Perch send texts and files."
-                     : "Allow Perch to control Messages so you can send texts and files from the menu bar.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                primary(automationDenied ? "Open Settings" : "Allow Messages") { request(.messages) }
-            case .ready:
-                Text("You're ready").font(.title.weight(.semibold))
-                Text("Click a face in the menu bar to open a chat. Click ••• to search your conversations.")
-                    .fixedSize(horizontal: false, vertical: true)
-                if !granted.contains(.contacts) {
-                    Button("Allow Contacts for names and photos (optional)") { request(.contacts) }
-                        .buttonStyle(.link)
-                }
-                Spacer(minLength: 0)
-                HStack {
-                    Menu("Permissions") {
-                        ForEach(available) { access in
-                            Button {
-                                if granted.contains(access) { NSWorkspace.shared.open(access.settings) }
-                                else { request(access) }
-                            } label: {
-                                Label(access.title, systemImage: granted.contains(access) ? "checkmark" : access.symbol)
-                            }
-                        }
-                    }
-                    .fixedSize()
-                    primary("Open Chats", action: openChats)
-                }
+            switch tab {
+            case .permissions:
+                section("Required")
+                ForEach(Access.required) { row($0) }
+                section("Optional").padding(.top, 12)
+                ForEach(Access.optional) { row($0) }
+                Spacer(minLength: 8)
+                Divider()
+                footer.frame(height: 58, alignment: .leading)
+            case .appearance:
+                AppearanceView(appearance: $appearance)
             }
         }
-        .lineSpacing(2)
-        .padding(.horizontal, 26).padding(.top, 30).padding(.bottom, 24)
-        .frame(width: 400, height: 312, alignment: .topLeading)
+        .padding(.horizontal, 26).padding(.top, 30).padding(.bottom, 8)
+        .frame(width: 460, height: 564, alignment: .topLeading)
     }
 
-    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
-        HStack {
-            Spacer()
-            Button(title, action: action).buttonStyle(.borderedProminent).controlSize(.large)
-                .keyboardShortcut(.defaultAction)
+    private func section(_ title: String) -> some View {
+        HStack(spacing: 12) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
+        }
+        .padding(.bottom, 4)
+    }
+
+    private func row(_ access: Access) -> some View {
+        let action = state.action(for: access)
+        let next = (access == .fullDisk && state.step == .read) || (access == .messages && state.step == .send)
+        let label = action == .allow ? "Allow" : "Open Settings"
+        return HStack(spacing: 12) {
+            Image(systemName: access.symbol)
+                .font(.system(size: 17, weight: .medium)).foregroundStyle(Color.accentColor)
+                .frame(width: 24).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(access.title).font(.body.weight(.semibold))
+                Text(action == .cleanShot ? "Captures use CleanShot X" : access.purpose)
+                    .font(.callout).foregroundStyle(.primary.opacity(0.72))
+            }
+            Spacer(minLength: 4)
+            if access == .contacts && action == .granted {
+                Button {
+                    contacts.refresh(force: true)
+                } label: {
+                    if contacts.failed { Text("Retry") }
+                    else { Image(systemName: "arrow.clockwise") }
+                }
+                .help("Reload contact names and photos")
+                .accessibilityLabel("Reload Contacts")
+            }
+            Group {
+                if action == .granted {
+                    Button { request(access) } label: {
+                        Label("Allowed", systemImage: "checkmark").font(.callout.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(scheme == .dark ? Color.green : Color(red: 0.03, green: 0.42, blue: 0.22))
+                    .accessibilityLabel("\(access.title) allowed. Open Settings")
+                    .help("Manage \(access.title) in System Settings")
+                } else if next {
+                    Button(label) { request(access) }
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        .accessibilityLabel("\(label) for \(access.title)")
+                } else {
+                    Button(label) { request(access) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("\(label) for \(access.title)")
+                }
+            }
+            .fixedSize()
+        }
+        .frame(height: 47)
+    }
+
+    @ViewBuilder private var footer: some View {
+        switch state.step {
+        case .read:
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Turn on \(perchName) in Full Disk Access.").fontWeight(.medium)
+                Text("If it’s missing, click + and select it from Applications.")
+                    .font(.callout).foregroundStyle(.primary.opacity(0.72))
+            }
+        case .send:
+            Text(state.action(for: .messages) == .settings
+                 ? "In Automation, expand \(perchName) and turn on Messages."
+                 : "Click Allow next to Messages, then approve the macOS prompt.")
+        case .ready:
+            HStack {
+                Text("Click a face in the menu bar to chat.").font(.callout)
+                Spacer()
+                Button("Open Chats", action: openChats)
+                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+            }
         }
     }
 }

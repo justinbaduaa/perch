@@ -12,11 +12,54 @@ import Contacts
     private var entries: [String: Entry] = [:]
     private(set) var me: Entry?
     @ObservationIgnored private var photos: [String: NSImage] = [:]
+    @ObservationIgnored private var authorized = false
+    @ObservationIgnored private var load: Task<Void, Never>?
+    private(set) var failed = false
+    private let canRead: () -> Bool
+    private let fetch: () async throws -> ([String: Entry], Entry?)
 
-    /// Loads names and photos if Contacts is allowed. The setup window asks for it, so this never prompts.
-    func load() async {
-        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return }
-        (entries, me) = await Task.detached { Self.fetchAll() }.value
+    init(canRead: @escaping () -> Bool = { CNContactStore.authorizationStatus(for: .contacts) == .authorized },
+         fetch: @escaping () async throws -> ([String: Entry], Entry?) = ContactBook.fetchAll) {
+        self.canRead = canRead
+        self.fetch = fetch
+    }
+
+    /// The menu bar stays alive after setup closes. Only fetch on a grant, a change or a manual reload.
+    @discardableResult
+    func refresh(force: Bool = false, retryDelays: [Duration] = [.milliseconds(400), .seconds(2)]) -> Task<Void, Never>? {
+        let allowed = canRead()
+        guard authorized != allowed || (allowed && force) else { return nil }
+        authorized = allowed
+        load?.cancel()
+        failed = false
+        guard allowed else {
+            photos.removeAll()
+            entries = [:]
+            me = nil
+            return nil
+        }
+
+        load = Task {
+            // A new grant can arrive before the address book is ready.
+            for (attempt, delay) in ([Duration.zero] + retryDelays).enumerated() {
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                guard !Task.isCancelled else { return }
+                let result = try? await fetch()
+                guard !Task.isCancelled else { return }
+                guard canRead() else {
+                    refresh()
+                    return
+                }
+                guard let (people, owner) = result else { continue }
+                if people.isEmpty && attempt < retryDelays.count { continue }
+                photos.removeAll()
+                entries = people
+                me = owner
+                return
+            }
+            failed = true
+        }
+        return load
     }
 
     func name(_ handle: String) -> String { entries[Self.key(handle)]?.name ?? handle }
@@ -37,7 +80,7 @@ import Contacts
         handle.contains("@") ? handle.lowercased() : String(handle.filter(\.isNumber).suffix(10))
     }
 
-    nonisolated private static func fetchAll() -> ([String: Entry], Entry?) {
+    @concurrent static func fetchAll() async throws -> ([String: Entry], Entry?) {
         let store = CNContactStore()
         let keys: [CNKeyDescriptor] = [
             CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
@@ -50,7 +93,7 @@ import Contacts
             return Entry(name: name, shortName: c.givenName.isEmpty ? name : c.givenName, photo: c.thumbnailImageData)
         }
         var out: [String: Entry] = [:]
-        try? store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
+        try store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
             let e = entry(c)
             guard !e.name.isEmpty else { return }
             for p in c.phoneNumbers { out[key(p.value.stringValue)] = e }

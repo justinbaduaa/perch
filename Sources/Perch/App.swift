@@ -2,6 +2,8 @@ import AppKit
 import Quartz
 import SwiftUI
 
+let perchName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Perch"
+
 /// SwiftUI owns the lifecycle so the app gets a standard main menu (Cmd-C/V/Q work in the panel).
 @main struct PerchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
@@ -18,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private lazy var panel = makePanel()
     private lazy var dropZone = DropZone(strip: strip, store: store)
     private let pill = AppDelegate.floatingPanel()
+    private let panelSurface = PanelSurface(.chat)
+    private let pillSurface = PanelSurface()
     /// The pill's beat before it grows into the panel, which another click or a close cancels.
     private var opening: Task<Void, Never>?
     private var mouseDownAt = NSPoint.zero
@@ -32,13 +36,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let button = strip.item.button else { return }
         button.target = self
         button.action = #selector(clicked)
+        button.setAccessibilityHelp("Hold Command and drag to move Perch in the menu bar.")
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         strip.onClick = { [unowned self] in clicked() }
         pill.ignoresMouseEvents = true
         store.showPanel = { [unowned self] chat in if !store.panelShown || store.panelChat?.id != chat.id { show(chat) } }
         store.hidePanel = { [unowned self] in hidePanel() }
-        store.showSetup = { [unowned self] in showSetup() }
-        permissions.onContacts = { [unowned self] in Task { await store.contacts.load() } }
+        store.showSetup = { [unowned self] in showSetup($0) }
+        store.applyAppearance = { [unowned self] appearance in
+            if NSApp.appearance?.name != appearance.mode.appearance?.name {
+                NSApp.appearance = appearance.mode.appearance
+            }
+            panelSurface.opacity = appearance.opacity
+            pillSurface.opacity = appearance.opacity
+            dropZone.pill.opacity = appearance.opacity
+        }
+        store.applyAppearance(store.appearance)
         store.start()
         strip.update()
         updater.idle = { [unowned self] in
@@ -53,14 +66,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         // The status button is drawn outside this process, so tracking areas on it never fire; watch the pointer instead.
-        NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [unowned self] _ in pointerMoved() }
-        NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [unowned self] event in pointerMoved(); return event }
+        let tracking: NSEvent.EventTypeMask = [.mouseMoved, .flagsChanged, .leftMouseUp]
+        NSEvent.addGlobalMonitorForEvents(matching: tracking) { [unowned self] event in pointerMoved(event) }
+        NSEvent.addLocalMonitorForEvents(matching: tracking) { [unowned self] event in pointerMoved(event); return event }
 
         dropZone.onDrop = { [unowned self] chat, files in
             store.stage(files, for: chat.id)  // into the message box; Send sends
             show(chat)
         }
-        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [unowned self] _ in dropZone.pressed() }
+        NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [unowned self] event in
+            if event.modifierFlags.contains(.command), strip.rect.contains(NSEvent.mouseLocation) { return }
+            dropZone.pressed()
+        }
 
         // Close on a click elsewhere, but not on a drag: dragging files in from Finder is how you drop them.
         // Nor on a click in the file picker. Clicks on the strip arrive here too (another process draws it);
@@ -82,8 +99,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Names the hovered avatar in a pill under it, which grows into the panel on click. With the panel open,
     /// its composer says "Switch to …" instead.
-    private func pointerMoved() {
-        guard strip.pointerMoved() else { return }
+    private func pointerMoved(_ event: NSEvent) {
+        let positioning = strip.positioning
+        if event.type == .leftMouseUp && !positioning { return }
+        let changed = strip.pointerMoved(to: NSEvent.mouseLocation, command: event.modifierFlags.contains(.command),
+                                         mouseDown: NSEvent.pressedMouseButtons & 1 != 0)
+        if positioning, !strip.positioning, store.panelShown {
+            let slot = store.panelChat.flatMap(strip.slot) ?? strip.moreSlot ?? 0
+            panel.setFrame(Self.padded(strip.frame(under: slot, size: PanelRoot.size)), display: true)
+        }
+        guard changed else { return }
         store.hoverChat = strip.chat(in: strip.hovered)
         guard !store.panelShown else { return }
         if let slot = strip.hovered { _ = showPill(label(store.hoverChat), under: slot) } else { pill.orderOut(nil) }
@@ -96,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func clicked() {
-        guard let button = strip.item.button else { return }
+        guard let button = strip.item.button, !strip.positioning else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
             let chat = strip.chat(in: strip.slot(at: NSEvent.mouseLocation))
             let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: chat, checkForUpdates: updater.version.map { _ in updater.checkNow }))
@@ -111,22 +136,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Setup
 
-    /// Stay above Settings so the app icon can be dragged into Full Disk Access.
-    private func showSetup() {
+    private func showSetup(_ tab: SetupTab = .permissions) {
         hidePanel()
+        store.setupTab = tab
         if setup == nil {
-            let host = NSHostingView(rootView: SetupView(permissions: permissions) { [unowned self] in
+            let host = NSHostingView(rootView: SetupView(permissions: permissions, store: store) { [unowned self] in
                 setup?.close()
                 show(nil)
             })
+            host.safeAreaRegions = []  // SetupPage leaves room for the title bar.
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.level = .floating
-            window.appearance = NSAppearance(named: .darkAqua)
             window.contentView = host
             window.delegate = self
             window.center()
@@ -139,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Remember an explicit dismissal once chats are readable. A restart during the first step resumes setup.
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === setup else { return }
-        if permissions.step != .read { UserDefaults.standard.set(true, forKey: "setUp") }
+        if store.setupTab == .permissions, permissions.step != .read { UserDefaults.standard.set(true, forKey: "setUp") }
         setup = nil  // its view's refresh loop ends with it
     }
 
@@ -188,14 +212,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static func padded(_ glass: NSRect) -> NSRect { glass.insetBy(dx: -margin, dy: -margin) }
 
     /// `content` on glass, inset in a clear view so the glass's shadow has room inside the window.
-    private static func glassBox(_ content: NSView, size: NSSize, radius: CGFloat) -> NSView {
+    private static func glassBox(_ content: NSView, on glass: PanelSurface, size: NSSize, radius: CGFloat) -> NSView {
         let box = NSView(frame: padded(NSRect(origin: .zero, size: size)).offsetBy(dx: margin, dy: margin))
-        let glass = NSGlassEffectView(frame: NSRect(x: margin, y: margin, width: size.width, height: size.height))
+        glass.frame = NSRect(x: margin, y: margin, width: size.width, height: size.height)
         glass.cornerRadius = radius
-        glass.tintColor = .panelShade
         glass.autoresizingMask = [.width, .height]
-        glass.contentView = content
         box.addSubview(glass)
+        content.frame = glass.frame
+        content.autoresizingMask = [.width, .height]
+        content.wantsLayer = true
+        content.layer?.cornerRadius = radius
+        content.layer?.masksToBounds = true
+        box.addSubview(content)
         return box
     }
 
@@ -204,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let label = NSHostingView(rootView: Text(name).font(.callout.weight(.semibold)).lineLimit(1)
             .padding(.horizontal, 12).padding(.vertical, 6).fixedSize())
         let size = label.fittingSize
-        pill.contentView = Self.glassBox(label, size: size, radius: size.height / 2)
+        pill.contentView = Self.glassBox(label, on: pillSurface, size: size, radius: size.height / 2)
         let frame = strip.frame(under: slot, size: size)
         pill.setFrame(Self.padded(frame), display: true)
         pill.alphaValue = 1
@@ -238,14 +266,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let panel = Self.floatingPanel()
         let host = NSHostingView(rootView: PanelRoot(store: store))
         host.sizingOptions = []
-        // The glass pins its contentView edge to edge, so that is a bare container with no size of its own; the
-        // panel inside keeps full size, pinned top-centre, and is revealed as the window grows out of the pill.
+        // Keep the thread full size and pinned top-centre as the window grows out of the pill.
         let bounds = NSRect(origin: .zero, size: PanelRoot.size)
         let container = NSView(frame: bounds)
         host.frame = bounds
         host.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         container.addSubview(host)
-        panel.contentView = Self.glassBox(container, size: bounds.size, radius: 26)
+        panel.contentView = Self.glassBox(container, on: panelSurface, size: bounds.size, radius: 26)
         Preview.shared.host = host
         return panel
     }
@@ -256,17 +283,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                  styleMask: [.borderless], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false  // the window shadow and border follow the square frame, not the glass's rounded shape
+        panel.hasShadow = false  // the window shadow follows the square frame
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         return panel
     }
-}
-
-extension NSColor {
-    /// The glass's shade: a little darker than plain glass, so text holds up on light pages.
-    static let panelShade = NSColor.black.withAlphaComponent(0.3)
 }
 
 extension Color {

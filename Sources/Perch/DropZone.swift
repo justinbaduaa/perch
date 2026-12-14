@@ -15,7 +15,7 @@ final class DropZone: NSPanel {
     private let strip: AvatarStrip
     private let store: Store
     private let target = Target()
-    private let pill = NSGlassEffectView()
+    let pill = PanelSurface()
     private let label = NSHostingView(rootView: DropPill(name: "", pointer: nil))
     private var slot: Int?
     private var watch: Task<Void, Never>?
@@ -39,8 +39,8 @@ final class DropZone: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         animationBehavior = .none
         pill.cornerRadius = 26
-        pill.tintColor = .panelShade
-        pill.contentView = label
+        label.frame = NSRect(origin: .zero, size: Self.pillSize)
+        pill.addSubview(label)
         pill.alphaValue = 0
         target.addSubview(pill)
         target.zone = self
@@ -190,11 +190,11 @@ struct DropPill: View {
                     for y in stride(from: step, to: size.height, by: step) {
                         let near = pointer.map { max(0, 1 - hypot($0.x - x, $0.y - y) / 90) } ?? 0
                         context.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)),
-                                     with: .color(.white.opacity(0.1 + 0.35 * near)))
+                                     with: .color(.primary.opacity(0.1 + 0.35 * near)))
                     }
                 }
             }
-            Text("Drop to \(name)").font(.callout.weight(.semibold)).foregroundStyle(.white)
+            Text("Drop to \(name)").font(.callout.weight(.semibold)).foregroundStyle(.primary)
         }
         .frame(width: DropZone.pillSize.width, height: DropZone.pillSize.height)
         .clipShape(.rect(cornerRadius: 26, style: .continuous))
