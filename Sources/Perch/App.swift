@@ -1,4 +1,5 @@
 import AppKit
+import KeyboardShortcuts
 import Quartz
 import SwiftUI
 
@@ -54,9 +55,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.applyAppearance(store.appearance)
         store.start()
         strip.update()
+        KeyboardShortcuts.onKeyDown(for: .openChats) { [weak self] in self?.toggleChats() }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [unowned self] event in
+            guard store.panelShown, panel.isKeyWindow, event.window === panel,
+                  !store.needsAccess, store.readError == nil, NSApp.modalWindow == nil, panel.attachedSheet == nil,
+                  (panel.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                  let action = ChatShortcut.action(for: event) else { return event }
+            navigate(action)
+            return nil
+        }
         updater.idle = { [unowned self] in
             !store.panelShown && setup == nil && store.pending.isEmpty && !store.reactions.busy
-                && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
+                && store.textDrafts.isEmpty && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
         }
         updater.start()
         Task {
@@ -124,7 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let button = strip.item.button, !strip.positioning else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
             let chat = strip.chat(in: strip.slot(at: NSEvent.mouseLocation))
-            let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: chat, checkForUpdates: updater.version.map { _ in updater.checkNow }))
+            let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: chat, openChats: openChats,
+                                                        checkForUpdates: updater.version.map { _ in updater.checkNow }))
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
             return
         }
@@ -169,13 +180,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Panel
 
+    private func toggleChats() {
+        guard NSApp.modalWindow == nil, panel.attachedSheet == nil else { return }
+        if store.panelShown, store.panelChat == nil, panel.isKeyWindow {
+            hidePanel(immediately: true)
+        } else {
+            openChats()
+        }
+    }
+
+    private func openChats() {
+        show(nil, under: strip.moreSlot, immediately: true)
+    }
+
+    private func navigate(_ action: ChatShortcut.Action) {
+        switch action {
+        case .search:
+            if store.panelChat != nil {
+                openChats()
+            } else if let editor = panel.firstResponder as? NSTextView {
+                editor.selectAll(nil)
+            } else {
+                panel.selectNextKeyView(nil)
+            }
+        case .move(let step):
+            guard let current = store.panelChat else {
+                store.moveSearchSelection(by: step)
+                return
+            }
+            if let chat = store.chats.adjacent(to: current.id, by: step), chat.id != current.id {
+                show(chat, immediately: true)
+            }
+        case .avatar(let slot):
+            if let chat = strip.chat(in: slot), chat.id != store.panelChat?.id {
+                show(chat, under: slot, immediately: true)
+            }
+        }
+    }
+
     /// Grows the panel out of a name pill under the chat's slot, or slides it over when already open.
     /// No chat shows the list of every chat.
-    private func show(_ chat: Chat?, under slot: Int? = nil) {
+    private func show(_ chat: Chat?, under slot: Int? = nil, immediately: Bool = false) {
         let slot = slot ?? chat.flatMap(strip.slot) ?? 0
         let target = strip.frame(under: slot, size: PanelRoot.size)
         opening?.cancel()
-        NSApp.activate()
+        if !immediately { NSApp.activate() }
+        if immediately || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            pill.orderOut(nil)
+            store.panelChat = chat
+            store.panelShown = true
+            // Replace any in-flight shrink. A direct setFrame lets the old animator finish afterward.
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().setFrame(Self.padded(target), display: true)
+                panel.animator().alphaValue = 1
+            }
+            return panel.makeKeyAndOrderFront(nil)
+        }
         if store.panelShown {
             withAnimation(.smooth(duration: 0.3)) { store.panelChat = chat }
             NSAnimationContext.runAnimationGroup { ctx in
@@ -185,12 +246,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return panel.makeKey()
         }
         store.panelChat = chat
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            store.panelShown = true
-            panel.setFrame(Self.padded(target), display: true)
-            panel.alphaValue = 1
-            return panel.makeKeyAndOrderFront(nil)
-        }
         let start = showPill(label(chat), under: slot)
         opening = Task {
             guard (try? await Task.sleep(for: .milliseconds(80))) != nil else { return }  // the pill holds a beat
@@ -205,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 panel.animator().alphaValue = 1
                 pill.animator().alphaValue = 0
             }
-            pill.orderOut(nil)
+            if !Task.isCancelled { pill.orderOut(nil) }
         }
     }
 
@@ -241,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Blurs the content out while the window shrinks back toward the menu bar.
-    private func hidePanel() {
+    private func hidePanel(immediately: Bool = false) {
         if let opening {  // clicked away before the pill grew
             opening.cancel()
             self.opening = nil
@@ -249,21 +304,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard store.panelShown else { return }
         nowPlaying?.stop()
+        if immediately {
+            store.panelShown = false
+            return panel.orderOut(nil)
+        }
         withAnimation(.smooth(duration: 0.18)) { store.panelShown = false }
         let f = panel.frame.insetBy(dx: Self.margin, dy: Self.margin)
         let end = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? f : NSRect(x: f.midX - 60, y: f.maxY - 30, width: 120, height: 30)
-        Task {
-            await NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                panel.animator().setFrame(Self.padded(end), display: true)
-                panel.animator().alphaValue = 0
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            panel.animator().setFrame(Self.padded(end), display: true)
+            panel.animator().alphaValue = 0
+        } completionHandler: { [self] in
+            Task { @MainActor in
+                if !store.panelShown { panel.orderOut(nil); pill.orderOut(nil) }
             }
-            if !store.panelShown { panel.orderOut(nil); pill.orderOut(nil) }  // unless reopened mid-animation
         }
     }
 
     private func makePanel() -> NSPanel {
-        let panel = Self.floatingPanel()
+        // The shortcut needs keyboard focus even when another app stays active.
+        let panel = Self.floatingPanel(styleMask: [.borderless, .nonactivatingPanel])
         let host = NSHostingView(rootView: PanelRoot(store: store))
         host.sizingOptions = []
         // Keep the thread full size and pinned top-centre as the window grows out of the pill.
@@ -278,9 +339,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Borderless, clear, above Finder (so files can be dragged in), on every Space.
-    private static func floatingPanel() -> KeyablePanel {
+    private static func floatingPanel(styleMask: NSWindow.StyleMask = [.borderless]) -> KeyablePanel {
         let panel = KeyablePanel(contentRect: NSRect(origin: .zero, size: PanelRoot.size),
-                                 styleMask: [.borderless], backing: .buffered, defer: true)
+                                 styleMask: styleMask, backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false  // the window shadow follows the square frame

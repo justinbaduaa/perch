@@ -12,6 +12,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Perch "$APP/Contents/MacOS/Perch"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Icon/AppIcon.icns "$APP/Contents/Resources/"  # Icon/make.sh redraws it from Icon/Perch.svg
+cp -R .build/release/KeyboardShortcuts_KeyboardShortcuts.bundle "$APP/Contents/Resources/"
+cp .build/checkouts/KeyboardShortcuts/license "$APP/Contents/Resources/KeyboardShortcuts-LICENSE.txt"
 
 P12=${PERCH_P12:-$HOME/.config/perch/perch.p12}
 if [ -f "$P12" ]; then

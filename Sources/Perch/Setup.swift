@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Contacts
+import KeyboardShortcuts
 import SwiftUI
 import UserNotifications
 
@@ -179,7 +180,7 @@ struct SetupState: Equatable {
     }
 }
 
-enum SetupTab { case permissions, appearance }
+enum SetupTab { case permissions, appearance, shortcuts }
 
 struct SetupView: View {
     let permissions: Permissions
@@ -206,6 +207,8 @@ struct SetupView: View {
 }
 
 struct SetupPage: View {
+    @State private var defaultShortcuts = ChatShortcut.usingDefaults
+    @State private var openShortcut = KeyboardShortcuts.Name.openChats.shortcut
     let state: SetupState
     @Binding var tab: SetupTab
     @Binding var appearance: PerchAppearance
@@ -218,11 +221,12 @@ struct SetupPage: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
-                Text(perchName).font(.title2.bold())
-                Spacer()
+                Text(perchName).font(.title2.bold()).lineLimit(1)
+                Spacer(minLength: 0)
                 Picker("Settings", selection: $tab) {
                     Text("Permissions").tag(SetupTab.permissions)
                     Text("Appearance").tag(SetupTab.appearance)
+                    Text("Shortcuts").tag(SetupTab.shortcuts)
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
@@ -239,10 +243,42 @@ struct SetupPage: View {
                 footer.frame(height: 58, alignment: .leading)
             case .appearance:
                 AppearanceView(appearance: $appearance)
+            case .shortcuts:
+                section("From any app")
+                shortcutRow(ChatShortcut.global)
+                if openShortcut != nil, !KeyboardShortcuts.isEnabled(for: .openChats) {
+                    Text("Shortcut unavailable. Choose another combination.").foregroundStyle(.red)
+                }
+                section("In Perch").padding(.top, 14)
+                ForEach(ChatShortcut.navigation) { shortcutRow($0) }
+                section("Menu bar avatars, left to right").padding(.top, 14)
+                ForEach(ChatShortcut.avatars) { shortcutRow($0) }
+                Spacer(minLength: 0)
+                Button("Restore Defaults") {
+                    KeyboardShortcuts.reset(ChatShortcut.all.map(\.id))
+                    openShortcut = KeyboardShortcuts.Name.openChats.shortcut
+                    defaultShortcuts = true
+                }
+                .disabled(defaultShortcuts)
+                .padding(.bottom, 16)
             }
         }
         .padding(.horizontal, 26).padding(.top, 30).padding(.bottom, 8)
         .frame(width: 460, height: 564, alignment: .topLeading)
+    }
+
+    private func shortcutRow(_ shortcut: ChatShortcut) -> some View {
+        HStack {
+            Text(shortcut.title).fontWeight(.medium)
+            Spacer()
+            KeyboardShortcuts.Recorder(for: shortcut.id) { keys in
+                if shortcut.id == .openChats { openShortcut = keys }
+                defaultShortcuts = ChatShortcut.usingDefaults
+            }
+            .shortcutValidation(shortcut.validate)
+            .accessibilityLabel(shortcut.title)
+        }
+        .frame(height: 36)
     }
 
     private func section(_ title: String) -> some View {

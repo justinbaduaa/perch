@@ -1,4 +1,5 @@
 import AVFoundation
+import KeyboardShortcuts
 import QuickLookThumbnailing
 import SwiftUI
 
@@ -57,29 +58,36 @@ enum PanelField: Hashable {
     case composer(Chat.ID)
 }
 
-/// Every chat, newest first, behind a search field. Return opens the top match.
+/// Search keeps keyboard focus while the arrow keys move the selection through the results.
 struct PeopleView: View {
-    let store: Store
-    @State private var search = ""
+    @Bindable var store: Store
     @State private var hovered: Chat.ID?
+    @State private var position = ScrollPosition(idType: Chat.ID.self)
     let focus: FocusState<PanelField?>.Binding
 
-    private var matches: [Chat] {
-        search.isEmpty ? store.chats : store.chats.filter { store.name($0).localizedCaseInsensitiveContains(search) }
-    }
-
     var body: some View {
+        let results = store.searchResults
+        let selected = store.searchSelection
         VStack(spacing: 4) {
-            TextField("Search", text: $search)
+            TextField("Search", text: $store.searchQuery)
                 .textFieldStyle(.plain)
                 .focused(focus, equals: .search)
-                .onSubmit { if let top = matches.first { open(top) } }
+                .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                    guard key.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
+                    store.moveSearchSelection(by: key.key == .downArrow ? 1 : -1)
+                    return .handled
+                }
+                .onSubmit {
+                    let matches = store.searchResults
+                    if let chat = matches.first(where: { $0.id == store.searchSelection }) ?? matches.first { open(chat) }
+                }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(.quaternary, in: .rect(cornerRadius: 14, style: .continuous))
                 .padding([.horizontal, .top], 12)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(matches) { chat in
+                    ForEach(results) { chat in
+                        let isSelected = selected == chat.id
                         Button { open(chat) } label: {
                             HStack(spacing: 10) {
                                 Avatar(image: store.photo(chat), name: store.name(chat), size: 28, members: store.members(chat))
@@ -95,18 +103,33 @@ struct PeopleView: View {
                                 }
                             }
                             .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(hovered == chat.id ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                            .foregroundStyle(isSelected ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
+                            .background(isSelected ? Color(nsColor: .selectedContentBackgroundColor)
+                                        : hovered == chat.id ? Color(nsColor: .systemFill) : .clear,
                                         in: .rect(cornerRadius: 10, style: .continuous))
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .onHover { hovered = $0 ? chat.id : nil }
                         .contextMenu { ChatMenu(store: store, chat: chat) }
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, 6).padding(.bottom, 8)
             }
+            .scrollPosition($position)
             .scrollIndicators(.never)
+        }
+        .onChange(of: selected) {
+            if let selected { position.scrollTo(id: selected) }
+        }
+        .onChange(of: store.searchQuery) {
+            store.searchSelection = store.panelChat == nil && store.panelShown ? results.first?.id : nil
+            position.scrollTo(edge: .top)
+        }
+        .onChange(of: store.panelShown) {
+            position.scrollTo(edge: .top)
         }
     }
 
@@ -119,6 +142,7 @@ struct PeopleView: View {
 struct StripMenu: View {
     let store: Store
     let chat: Chat?
+    let openChats: () -> Void
     /// Checks for a newer Perch now; nil in a build from a checkout, which doesn't update.
     let checkForUpdates: (() -> Void)?
 
@@ -128,9 +152,11 @@ struct StripMenu: View {
             Divider()
         }
         Section("⌘-drag to move Perch") {
+            Button("Open Chats", action: openChats).globalKeyboardShortcut(.openChats)
             if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
             Button("Set Up \(perchName)…") { store.showSetup(.permissions) }
             Button("Appearance…") { store.showSetup(.appearance) }
+            Button("Keyboard Shortcuts…") { store.showSetup(.shortcuts) }
             Button("Quit \(perchName)") { NSApp.terminate(nil) }.keyboardShortcut("q")
         }
     }
@@ -171,11 +197,10 @@ struct AccessView: View {
 }
 
 struct ConversationView: View {
-    let store: Store
+    @Bindable var store: Store
     let chat: Chat
     let focus: FocusState<PanelField?>.Binding
     @State private var dropping = false
-    @State private var replying: Message?
     @State private var swipe: Swipe?
     @State private var rows = RowFrames()
     @State private var monitor: Any?
@@ -234,7 +259,7 @@ struct ConversationView: View {
                                    showAvatar: next == nil || next?.fromMe != m.fromMe || next?.sender != m.sender,
                                    quoted: quoted(m), swipe: pull(m),
                                    receipt: next == nil && waiting.isEmpty ? m.receipt : nil,
-                                   reply: { replying = m })
+                                   reply: { store.replyTargets[chat.id] = m })
                             .equatable()
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("panel")) } action: { rows.byGuid[m.guid] = $0 }
                             .onDisappear { rows.byGuid[m.guid] = nil }
@@ -295,7 +320,9 @@ struct ConversationView: View {
                 .animation(.smooth(duration: 0.2), value: above)
             }
             // The thread runs on under the message box, whose glass blurs it, as in Messages.
-            .safeAreaInset(edge: .bottom, spacing: 0) { Composer(store: store, chat: chat, replying: $replying, focus: focus) }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Composer(store: store, chat: chat, replying: $store.replyTargets[chat.id], focus: focus)
+            }
             }
         }
         .overlay {
@@ -364,7 +391,7 @@ struct ConversationView: View {
         case .ended, .cancelled:
             guard s.sideways == true else { swipe = nil; return false }
             if event.phase == .ended, s.pull >= replyReach, let m = messages.first(where: { $0.guid == s.guid }) {
-                withAnimation(.smooth(duration: 0.2)) { replying = m }
+                withAnimation(.smooth(duration: 0.2)) { store.replyTargets[chat.id] = m }
             }
             withAnimation(.spring(duration: 0.3, bounce: 0.2)) {
                 swipe = Swipe(guid: "", sideways: true, momentum: true)  // springs the row back, keeps eating momentum
@@ -834,7 +861,10 @@ struct Composer: View {
     /// The message a send goes in the thread of, from a swipe or the menu's Reply.
     @Binding var replying: Message?
     let focus: FocusState<PanelField?>.Binding
-    @State private var draft = ""
+    private var draft: String {
+        get { store.textDrafts[chat.id] ?? "" }
+        nonmutating set { store.textDrafts[chat.id] = newValue.isEmpty ? nil : newValue }
+    }
     @State private var pasteMonitor: Any?
 
     /// Hovering another avatar in the menu bar previews where a click goes.
@@ -871,7 +901,7 @@ struct Composer: View {
             if recordingVoice {
                 LiveWaveform(levels: store.recorder.levels).frame(height: 20)
             } else {
-                TextField(placeholder, text: $draft, axis: .vertical)
+                TextField(placeholder, text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
                     .textFieldStyle(.plain)
                     // One line while empty: a group's long "Note to…" or "Switch to…" is cut short instead of
                     // wrapping, which grew the box and moved the thread each time the pointer crossed a face.
