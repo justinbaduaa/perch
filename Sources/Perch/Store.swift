@@ -1,3 +1,4 @@
+import Contacts
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -29,6 +30,15 @@ struct Pending: Identifiable {
 
 /// App state. Polls chat.db off the main thread, and keeps the open chat's thread loaded.
 @Observable final class Store {
+    var setupTab: SetupTab = .permissions
+    var appearance = PerchAppearance.load() {
+        didSet {
+            guard appearance != oldValue else { return }
+            appearance.save()
+            applyAppearance(appearance)
+        }
+    }
+    @ObservationIgnored var applyAppearance: (PerchAppearance) -> Void = { _ in }
     private(set) var chats: [Chat] = []
     /// The last messages of chats opened in the panel. Only the open one is kept up to date; switching back to
     /// another shows what it had while that reloads.
@@ -63,7 +73,7 @@ struct Pending: Identifiable {
     /// Set by the app delegate, which owns the panel.
     @ObservationIgnored var showPanel: (Chat) -> Void = { _ in }
     @ObservationIgnored var hidePanel: () -> Void = {}
-    @ObservationIgnored var showSetup: () -> Void = {}
+    @ObservationIgnored var showSetup: (SetupTab) -> Void = { _ in }
 
     @ObservationIgnored private var db: MessagesDB?
     /// chat.db's mark (`MessagesDB.mark`) when the chat list last loaded; any change reloads.
@@ -100,7 +110,13 @@ struct Pending: Identifiable {
             }
         }
         Task {
+            for await _ in NotificationCenter.default.notifications(named: .CNContactStoreDidChange) {
+                contacts.refresh(force: true)
+            }
+        }
+        Task {
             while true {
+                contacts.refresh()
                 await poll()
                 try? await Task.sleep(for: .seconds(1.5))
             }

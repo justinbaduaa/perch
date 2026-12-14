@@ -20,6 +20,7 @@ final class AvatarStrip {
     private var liftedAt: Date?  // when the avatars last left the item for the floating window
     private static let handover: TimeInterval = 0.05
     private(set) var hovered: Int?
+    private(set) var positioning = false
     /// The face a file drag is over, which spreads the strip and rings it as if open.
     var dropTarget: Int? { didSet { if dropTarget != oldValue { update() } } }
     private var inside = false
@@ -34,7 +35,7 @@ final class AvatarStrip {
     var bar: [Chat] { store.barChats }
     var moreSlot: Int? { store.chats.count > bar.count ? bar.count : nil }
     private var slots: Int { bar.count + (moreSlot == nil ? 0 : 1) }
-    private var spread: Bool { inside || store.panelShown || dropTarget != nil }
+    private var spread: Bool { !positioning && (inside || store.panelShown || dropTarget != nil) }
 
     /// The chat in `slot`, or nil for "•••" or no slot.
     func chat(in slot: Int?) -> Chat? { slot.flatMap { $0 < bar.count ? bar[$0] : nil } }
@@ -95,12 +96,17 @@ final class AvatarStrip {
     }
 
     /// Spreads or gathers the strip as the pointer enters or leaves. Returns true when the hovered slot changed.
-    func pointerMoved() -> Bool {
-        let at = NSEvent.mouseLocation, now = slot(at: at)
-        if rect.contains(at) != inside {
-            inside.toggle()
+    func pointerMoved(to at: NSPoint, command: Bool, mouseDown: Bool) -> Bool {
+        let over = rect.contains(at)
+        // Give the native status item the mouse-down, even halfway through the spread animation.
+        let moving = positioning ? command || mouseDown : command && over && !mouseDown && dropTarget == nil
+        if moving != positioning || over != inside {
+            positioning = moving
+            inside = over
+            if moving { xs = Self.layout(slots, spread: false) }
             update()
         }
+        let now = positioning ? nil : slot(at: at)
         guard now != hovered else { return false }
         hovered = now
         return true
@@ -157,7 +163,9 @@ final class AvatarStrip {
             lifted.orderOut(nil)
             return
         }
-        let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let appearance = store.appearance
+        let dark = (appearance.mode.appearance ?? button.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if lifted.glass.opacity != appearance.opacity { lifted.glass.opacity = appearance.opacity }
         let rim = dark ? Color.black.opacity(0.45) : Color.white.opacity(0.85)  // reads as a cut between stacked avatars
         let shape = RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
         // Off the stack (spread, or on the way), the avatars draw in the floating window; at rest, in the item itself.
@@ -169,8 +177,7 @@ final class AvatarStrip {
         // Read here rather than in the view: reads inside ImageRenderer's views escape `draw`'s observation.
         let recording = bar.firstIndex { $0.id == store.recorder.chatID }
         let faces = bar.enumerated().map { i, chat in
-            // Red while recording for them, white for the open chat, blue for something unread.
-            let ring: Color? = i == recording ? .red : i == open ? .primary : store.isUnread(chat) ? .blue : nil
+            let ring: Color? = i == recording ? .red : i == open ? .primary : store.isUnread(chat) ? appearance.unreadColor : nil
             return (chat: chat, photo: store.photo(chat), name: store.name(chat), members: store.members(chat), ring: ring)
         }
         let strip = ZStack(alignment: .leading) {
@@ -201,6 +208,11 @@ final class AvatarStrip {
             // on top of it a moment longer.
             liftedAt = nil
             button.image = renderer.nsImage
+            if positioning {
+                lifted.ignoresMouseEvents = true
+                lifted.contentView?.isHidden = true
+                return
+            }
             return lifted.settle(over: over)
         }
         lifted.show(renderer.nsImage, xs: xs, opened: opened, over: over, clickable: spread)
@@ -223,7 +235,8 @@ final class AvatarStrip {
 /// can show a frame or two late, and the stack would blink out meanwhile.
 private final class Lifted: NSPanel {
     var onClick: () -> Void = {}
-    private let glass = NSGlassEffectView(), avatars = NSImageView()
+    let glass = PanelSurface()
+    private let avatars = NSImageView()
     private var fading: Task<Void, Never>?
 
     init() {
@@ -237,7 +250,6 @@ private final class Lifted: NSPanel {
         ignoresMouseEvents = true
         let clicks = Clicks()
         clicks.onClick = { [unowned self] in onClick() }
-        glass.tintColor = .panelShade
         avatars.imageScaling = .scaleNone
         clicks.addSubview(glass)
         clicks.addSubview(avatars)

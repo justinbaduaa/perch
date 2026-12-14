@@ -10,14 +10,20 @@ Download [Perch.dmg](https://github.com/justinbaduaa/perch/releases/latest/downl
 
 Perch updates itself. Every 6 hours it checks GitHub for a newer release, and when there is one it installs it while the panel is closed and relaunches. It only installs a copy signed with Perch's certificate, so permissions carry over. Builds from a checkout (version 0.1) never update.
 
-Setup has two steps. Perch skips permissions you already granted and moves to the next step as soon as macOS reports the change.
+Setup shows every permission on one screen. Perch needs two to read and send messages.
 
-1. **Read conversations.** Click Open Settings and turn on Perch under Full Disk Access. If Perch is missing, drag the icon from the setup window into the list.
-2. **Send messages.** Click Allow Messages and approve the macOS prompt. If you denied it earlier, Open Settings takes you to Automation. Expand Perch and turn on Messages.
+1. Click **Open Settings** next to Full Disk Access and turn on Perch. If Perch is missing, click **+** and select Perch from Applications.
+2. Click **Allow** next to Messages and approve the macOS prompt. If you denied it earlier, click **Open Settings**, expand Perch under Automation and turn on Messages.
 
-Click Open Chats to start. Contacts is optional and adds names and photos. Perch asks for Accessibility when you first react, reply in a thread or change a conversation in Messages. Voice notes ask for the microphone, reminders ask for notifications, and captures ask for Screen Recording unless you use CleanShot X.
+Click **Open Chats** when both rows show **Allowed**. You can also enable Contacts for names and photos, Accessibility for reactions and replies, Microphone for voice notes, Notifications for reminders, and Screen Recording for captures. If you use CleanShot X, it handles screen capture.
 
-Right-click the menu bar strip and choose Set Up Perch… to revisit setup. The Permissions menu on the last screen lets you review each grant.
+Right-click the menu bar strip and choose **Set Up Perch…** to revisit permissions. Click **Allowed** to manage a permission in System Settings.
+
+Perch reloads names and photos when you grant Contacts access or edit a contact. If a phone number still appears, click the refresh arrow next to Contacts to try again.
+
+Choose **Appearance…** in the same menu to follow the system theme or pick Light or Dark. Adjust glass opacity up to 100% for a solid background. Pick a preset or custom color for unread rings. Perch saves changes as you make them.
+
+To move Perch, hold **⌘** and drag the compact stack of avatars left or right along the menu bar. Release the mouse, then release **⌘**.
 
 These grants survive updates because every build is signed with Perch's own certificate, `~/.config/perch/perch.p12`. Without that file `build.sh` signs ad-hoc, and each build asks again.
 
@@ -33,7 +39,7 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 
 - The menu bar shows your pinned chats, then the people you talked to last, 5 in all. A new message, in or out, moves that chat forward. Right-click an avatar, or a chat in the list behind "•••", for Messages' conversation menu: Pin, Mark as Read or Unread, Hide Alerts, Open in Messages and Delete… (which asks first).
 - Avatars overlap in the menu bar, and the item is only as wide as that stack (85 pt with six slots). When the pointer is over them or the panel is open, they spread out side by side in a glass capsule floating over the menu bar, so nothing else in the menu bar moves. The hovered avatar's name and last activity show in a pill under it.
-- A blue ring marks a chat with something new from them that you haven't opened in Perch or answered.
+- A ring marks an unread chat in the menu bar and chat list. The default color is blue.
 - "•••" opens every chat behind a search field. Return opens the top match.
 - Clicking an avatar shows its name in a pill, which grows into the panel. Clicking another one slides the panel over; clicking the same one, or anywhere else, closes it.
 - With the panel open, hovering another avatar changes the composer to "Switch to …".

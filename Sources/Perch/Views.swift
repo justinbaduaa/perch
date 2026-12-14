@@ -83,6 +83,11 @@ struct PeopleView: View {
                         Button { open(chat) } label: {
                             HStack(spacing: 10) {
                                 Avatar(image: store.photo(chat), name: store.name(chat), size: 28, members: store.members(chat))
+                                    .overlay {
+                                        if store.isUnread(chat) {
+                                            Circle().strokeBorder(store.appearance.unreadColor, lineWidth: 2)
+                                        }
+                                    }
                                 Text(store.name(chat)).lineLimit(1)
                                 Spacer(minLength: 0)
                                 if store.pins.contains(chat.guid) {
@@ -122,9 +127,12 @@ struct StripMenu: View {
             Section(store.name(chat)) { ChatMenu(store: store, chat: chat) }
             Divider()
         }
-        if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
-        Button("Set Up Perch…", action: store.showSetup)
-        Button("Quit Perch") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        Section("⌘-drag to move Perch") {
+            if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
+            Button("Set Up \(perchName)…") { store.showSetup(.permissions) }
+            Button("Appearance…") { store.showSetup(.appearance) }
+            Button("Quit \(perchName)") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        }
     }
 }
 
@@ -157,7 +165,7 @@ struct AccessView: View {
         } description: {
             Text("Perch reads your conversations from Messages.")
         } actions: {
-            Button("Set Up Perch", action: store.showSetup)
+            Button("Set Up \(perchName)") { store.showSetup(.permissions) }
         }
     }
 }
@@ -447,8 +455,11 @@ struct MessageRow: View, Equatable {
                     // A bare link shows as its card alone, as in Messages.
                     if !message.text.isEmpty, message.link == nil || message.text.contains(where: \.isWhitespace) {
                         Text(linkified(message.text))
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(.quaternary, in: .rect(cornerRadius: 16, style: .continuous))
+                            .foregroundStyle(message.fromMe ? Color.white : .primary)
+                            .tint(message.fromMe ? Color.white : Color(nsColor: .linkColor))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(message.fromMe ? Color.solidBlue : Color(nsColor: .systemFill),
+                                        in: .rect(cornerRadius: 14, style: .continuous))
                             .simultaneousGesture(TapGesture(count: 2).onEnded { picking = !isPending })  // links still take one click
                     }
                     if let link = message.link { LinkCard(link: link) }
@@ -460,7 +471,7 @@ struct MessageRow: View, Equatable {
                         ForEach(Array(badges.enumerated()), id: \.offset) { _, badge in
                             Text(badge.emoji).font(.system(size: 11))
                                 .frame(width: 22, height: 22)
-                                .background(badge.mine ? Color.solidBlue : Color(white: 0.4), in: .circle)
+                                .background(badge.mine ? Color.solidBlue : Color(nsColor: .systemGray), in: .circle)
                                 .transition(.scale.combined(with: .opacity))
                         }
                     }
@@ -475,7 +486,7 @@ struct MessageRow: View, Equatable {
                         .transition(.blurReplace)
                 }
                 if let receipt {
-                    Text(receipt.label).font(.caption2).foregroundStyle(receipt == .failed ? Color.red : Color.secondary)
+                    Text(receipt.label).font(.caption2).foregroundStyle(receipt == .failed ? Color.red : .secondary)
                         .padding(.horizontal, 4)
                 }
             }
@@ -912,7 +923,7 @@ struct Composer: View {
             }
         }
         .padding(12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18, style: .continuous))  // blurs the thread behind it
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18, style: .continuous))
         .padding(10)
         .animation(.smooth(duration: 0.2), value: replying?.guid)
         .onChange(of: replying?.guid) { if replying != nil { focus.wrappedValue = .composer(chat.id) } }
@@ -961,7 +972,7 @@ struct Composer: View {
 
     private func tool(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help(label).accessibilityLabel(label)
+            .buttonStyle(.plain).foregroundStyle(.primary).help(label).accessibilityLabel(label)
     }
 
     private func sendButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -1179,7 +1190,10 @@ private let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.Check
 private func linkified(_ text: String) -> AttributedString {
     var out = AttributedString(text)
     for match in linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
-        if let range = Range(match.range, in: out), let url = match.url { out[range].link = url }
+        if let range = Range(match.range, in: out), let url = match.url {
+            out[range].link = url
+            out[range].underlineStyle = .single
+        }
     }
     return out
 }
