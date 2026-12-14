@@ -48,7 +48,9 @@ struct Pending: Identifiable {
     private(set) var readError: String?
     private(set) var pending: [Pending] = []
     private(set) var sendError: String?
-    /// Files waiting in each chat's message box for Send.
+    /// Keep the composer intact when the shortcut takes us back to Search.
+    var textDrafts: [Chat.ID: String] = [:]
+    var replyTargets: [Chat.ID: Message] = [:]
     private(set) var drafts: [Int64: [URL]] = [:]
     let reactions = Reactions()
     /// Messages' row of recent emoji tapbacks. Picking one sends it through Messages, which adds a row, so it's read
@@ -62,11 +64,29 @@ struct Pending: Identifiable {
     /// The chat in the panel. Opening one reads it, as far as the bar's rings go.
     var panelChat: Chat? {
         didSet {
+            if panelChat != nil { clearSearch() }
             markSeen(panelChat)
             Task { await poll() }  // loads its thread now rather than at the next tick
         }
     }
-    var panelShown = false
+    var panelShown = false {
+        didSet { if !panelShown { clearSearch() } }
+    }
+    var searchQuery = ""
+    var searchSelection: Chat.ID?
+    var searchResults: [Chat] {
+        searchQuery.isEmpty ? chats : chats.filter { name($0).localizedCaseInsensitiveContains(searchQuery) }
+    }
+
+    func moveSearchSelection(by step: Int) {
+        searchSelection = searchResults.adjacent(to: searchSelection, by: step)?.id
+    }
+
+    private func clearSearch() {
+        searchQuery = ""
+        searchSelection = nil
+    }
+
     /// The menu bar avatar under the pointer.
     var hoverChat: Chat?
     let contacts = ContactBook()

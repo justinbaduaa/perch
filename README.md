@@ -23,6 +23,12 @@ Perch reloads names and photos when you grant Contacts access or edit a contact.
 
 Choose **Appearance…** in the same menu to follow the system theme or pick Light or Dark. Adjust glass opacity up to 100% for a solid background. Pick a preset or custom color for unread rings. Perch saves changes as you make them.
 
+Press **⌃⌥P** (Control–Option–P) from any app to open chat search. Press it again to close the list.
+
+While the Perch panel has keyboard focus, **⌥↑** and **⌥↓** switch to the previous and next conversations in chat list order. In Search they move the highlight. **⌘1** through **⌘5** open the corresponding menu bar avatars from left to right. **⌘K** opens Search or selects the current query. Perch keeps each draft in memory while you switch chats.
+
+Right-click Perch and choose **Keyboard Shortcuts…** to change any shortcut. Click its field and press the new keys, or click × to turn it off.
+
 To move Perch, hold **⌘** and drag the compact stack of avatars left or right along the menu bar. Release the mouse, then release **⌘**.
 
 These grants survive updates because every build is signed with Perch's own certificate, `~/.config/perch/perch.p12`. Without that file `build.sh` signs ad-hoc, and each build asks again.
@@ -40,7 +46,7 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 - The menu bar shows your pinned chats, then the people you talked to last, 5 in all. A new message, in or out, moves that chat forward. Right-click an avatar, or a chat in the list behind "•••", for Messages' conversation menu: Pin, Mark as Read or Unread, Hide Alerts, Open in Messages and Delete… (which asks first).
 - Avatars overlap in the menu bar, and the item is only as wide as that stack (85 pt with six slots). When the pointer is over them or the panel is open, they spread out side by side in a glass capsule floating over the menu bar, so nothing else in the menu bar moves. The hovered avatar's name and last activity show in a pill under it.
 - A ring marks an unread chat in the menu bar and chat list. The default color is blue.
-- "•••" opens every chat behind a search field. Return opens the top match.
+- Click "•••" to see all chats. Type to filter, use ↑ and ↓ to move through the results, and press Return to open the highlighted chat. Return opens the first match if you haven't moved the selection.
 - Clicking an avatar shows its name in a pill, which grows into the panel. Clicking another one slides the panel over; clicking the same one, or anywhere else, closes it.
 - With the panel open, hovering another avatar changes the composer to "Switch to …".
 - A message you send shows at once with Sending… under it, and goes out after the ones before it, so they arrive in order. Your last message then says Sent, Delivered, Read or Not Delivered, as in Messages. A failed send puts your text back.
