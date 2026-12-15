@@ -47,7 +47,7 @@ struct Pending: Identifiable {
     /// Why chat.db could not be read when it is readable, shown in the panel instead of failing silently.
     private(set) var readError: String?
     private(set) var pending: [Pending] = []
-    private(set) var sendError: String?
+    private(set) var sendErrors: [Chat.ID: String] = [:]
     /// Keep the composer intact when the shortcut takes us back to Search.
     var textDrafts: [Chat.ID: String] = [:]
     var replyTargets: [Chat.ID: Message] = [:]
@@ -298,14 +298,14 @@ struct Pending: Identifiable {
             } else {
                 try await MessagesApp.send(text: text, to: chat)
             }
-            sendError = nil
+            sendErrors[chat.id] = nil
             Task {  // its row replaces it as it lands (see `poll`); this is for one that never shows, such as a pretend send
                 try? await Task.sleep(for: .seconds(30))
                 if pending.contains(where: { $0.id == p.id }) { pending.removeAll { $0.id == p.id } }
             }
             return true
         } catch {
-            sendError = error.sentence
+            sendErrors[chat.id] = error.sentence
             withAnimation(.smooth) { pending.removeAll { $0.id == p.id } }
             return false
         }
@@ -363,11 +363,11 @@ struct Pending: Identifiable {
                                             trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
         let center = UNUserNotificationCenter.current()
         guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
-            sendError = "Allow notifications for Perch in System Settings to get reminders."
+            sendErrors[chat.id] = "Allow notifications for Perch in System Settings to get reminders."
             return
         }
         guard (try? await center.add(request)) != nil else {
-            sendError = "Couldn't set the reminder."
+            sendErrors[chat.id] = "Couldn't set the reminder."
             return
         }
         withAnimation(.smooth) { reminders[message.guid] = date }
@@ -378,10 +378,10 @@ struct Pending: Identifiable {
         Task {
             do {
                 try await recorder.start(kind, for: chat)
-                sendError = nil
+                sendErrors[chat.id] = nil
                 if kind == .screen { hidePanel() }
             } catch {
-                sendError = error.sentence
+                sendErrors[chat.id] = error.sentence
             }
         }
     }
