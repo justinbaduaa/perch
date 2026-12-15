@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v26)],
     dependencies: [
         // Reactions and replies use Messages through Accessibility.
-        .package(url: "https://github.com/beeper/platform-imessage.git", exact: "0.26.8"),
+        .package(url: "https://github.com/beeper/platform-imessage.git", exact: "0.26.9"),
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts.git", exact: "3.1.0"),
     ],
     targets: [

@@ -50,7 +50,21 @@ nonisolated enum HiddenMessages {
     /// Sends text or a file into the thread of the message `original`.
     static func reply(text: String?, file: URL?, to original: String, chat: String) async throws {
         guard let api = try ready(to: "reply") else { return try await Task.sleep(for: .milliseconds(700)) }
-        _ = try await api.sendMessage(threadID: chat, text: text, filePath: file?.path, quotedMessageID: original)
+        do {
+            _ = try await api.sendMessage(threadID: chat, text: text, filePath: file?.path, quotedMessageID: original)
+        } catch {
+            throw replyFailure(String(describing: error))
+        }
+    }
+
+    /// Beeper reports lookup failures as text. Other errors can arrive after Messages has sent the reply.
+    static func replyFailure(_ reason: String) -> Failure {
+        if reason.hasPrefix("Desired offset ") || reason.hasPrefix("Could not find message ")
+            || reason == "Could not find the target part" || reason == "Could not resolve selectable message cell"
+            || reason == "message cell nil" || reason == "replyTranscriptView not visible" {
+            return Failure(errorDescription: "Couldn't open the original message. Reply in Messages.")
+        }
+        return Failure(errorDescription: "Couldn't confirm your reply. Check Messages before retrying.")
     }
 
     /// Marks the chat read, as opening it in Messages does (sending read receipts if they're on), or unread.

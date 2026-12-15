@@ -914,7 +914,7 @@ struct Composer: View {
                         return .handled
                     }
             }
-            if let error = store.sendError {
+            if let error = store.sendErrors[chat.id] {
                 Text(error).font(.caption).foregroundStyle(.secondary)
             }
             HStack(spacing: 14) {
