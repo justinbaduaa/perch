@@ -4,8 +4,7 @@
 # in ~/.config/perch/perch.p12 or $PERCH_P12; CI writes it from a secret. Without it the build is ad-hoc signed.
 set -e
 cd "$(dirname "$0")"
-# platform-imessage keeps only its Node bridge binaries in Git LFS; Perch doesn't need them.
-GIT_LFS_SKIP_SMUDGE=1 swift build -c release
+./scripts/perch-swift build -c release
 APP=build/Perch.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -14,6 +13,7 @@ cp Info.plist "$APP/Contents/Info.plist"
 cp Icon/AppIcon.icns "$APP/Contents/Resources/"  # Icon/make.sh redraws it from Icon/Perch.svg
 cp -R .build/release/KeyboardShortcuts_KeyboardShortcuts.bundle "$APP/Contents/Resources/"
 cp .build/checkouts/KeyboardShortcuts/license "$APP/Contents/Resources/KeyboardShortcuts-LICENSE.txt"
+cp .build/checkouts/platform-imessage/license.txt "$APP/Contents/Resources/platform-imessage-LICENSE.txt"
 
 P12=${PERCH_P12:-$HOME/.config/perch/perch.p12}
 if [ -f "$P12" ]; then

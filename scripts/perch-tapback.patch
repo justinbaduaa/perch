@@ -1,0 +1,55 @@
+--- a/src/IMessage/Sources/IMessage/Messages/MessagesController.swift
++++ b/src/IMessage/Sources/IMessage/Messages/MessagesController.swift
+@@ -891,5 +891,5 @@
+                     let (selected, transcript) = try await currentMessageCell()
+                     var cell = selected
+-                    if let content = messageCell.content, !(selected.map { MessagesAppElements.isMessageCell($0, showing: content) } ?? false) {
++                    if let content = messageCell.content {
+                         guard selected != cellBeforeOpening || Date() >= acceptsCellBeforeOpeningAt else {
+                             throw ErrorMessage("message cell is still the one from before opening the message")
+@@ -1005,5 +1005,5 @@
+                     } else {
+                         try await openReactionPicker(messageCell: $0)
+-                        let btn = try await { () async throws -> Accessibility.Element in
++                        let btn = try await retry(withTimeout: 1.2, interval: 0.1) { () async throws -> Accessibility.Element in
+                             if isSequoiaOrUp {
+                                 return try await elements.tapbackPickerCollectionView.children()
+@@ -1023,15 +1023,8 @@
+
+                             return buttons[idx]
+-                        }()
+-
+-                        try await retry(withTimeout: 1.2, interval: 0.1) { () async throws in
+-                            let isSelected = try btn.isSelected()
+-                            if isSelected != on {
+-                                try btn.press()
+-                                log.debug("Reaction: \(Result { try btn.localizedDescription() }) \(Result { try btn.isSelected() })")
+-                                guard try btn.isSelected() == on else {
+-                                    throw ErrorMessage("Could not react")
+-                                }
+-                            }
++                        }
++
++                        if try btn.isSelected() != on {
++                            try btn.press()
+                         }
+                     }
+@@ -1039,4 +1032,9 @@
+                     await closeTapbackPicker()
+                     throw error
++                }
++                // Escape can cancel a tapback before Messages saves it. Let the picker dismiss itself first.
++                for _ in 0..<24 {
++                    guard !Task.isCancelled, await isTapbackPickerOpen() else { return }
++                    try await Task.sleep(forTimeInterval: 0.05)
+                 }
+                 await closeTapbackPicker()
+--- a/src/IMessage/Sources/IMessage/PlatformAPI.swift
++++ b/src/IMessage/Sources/IMessage/PlatformAPI.swift
+@@ -779,5 +779,5 @@
+             try await performControllerOperation(
+                 name: on ? "addReaction" : "removeReaction",
+-                retries: 2,
++                retries: 0,
+                 prepareAttempt: { try await self.lastMessageRowID() },
+                 shouldRetry: { !($0 is ReactionSearchError) }

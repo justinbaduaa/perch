@@ -58,6 +58,7 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 - Click anywhere on a voice note to play or pause it. One plays at a time, and closing the panel stops it.
 - Links show as cards with the page's picture, title and site, read from the preview Messages saved, so Perch fetches nothing itself. Click one to open it.
 - Your reaction appears in blue on the bubble. Perch shows "Sending reaction…" until Messages records the change. If Perch can't confirm it, click Retry under that message. Perch checks first so a late confirmation won't make a retry undo your reaction.
+- If you hid Messages, click Show & Retry to let Perch show it and finish the reaction. If Perch can't identify a reply, use Open in Messages to react there.
 - Four or more photos in one message sit in a stack under their count, as in Messages; click the count to open them out into a grid. Clicking a photo zooms it into Quick Look; the arrow keys step through the chat's media. Drag a photo out to copy the file.
 - Double-click a message to react: ❤️ 👍 👎 😂 ‼️ ❓, then your five most recent emoji (the same row as Messages) and a smiley for any other. Your current one takes it off. Custom emoji go out in the default skin tone. Right-click for the same reactions, Reply, Copy, Share, Show in Finder, Forward to and Remind me. A reminder shows under its message until it fires.
 - Swipe their message right or yours left with two fingers, past the arrow, to reply in its thread. The message shows above the text field; × or Esc cancels. Replies show the message they answer above them.
@@ -73,6 +74,8 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 ## Develop
 
 ```sh
-swift test                                              # reads a fixture chat.db
+./scripts/perch-swift test                              # reads a fixture chat.db
 open build/Perch.app --env PERCH_DB=/path/to/chat.db   # another database; sends only pretend
 ```
+
+Use `./scripts/perch-swift` for builds and tests. It temporarily patches Beeper's SwiftPM checkout to require a unique match for inline replies and press each tapback at most once. Messages needs time to save a reaction before Escape closes its picker. Perch waits for the picker to close on its own and uses Escape only if it stays open. It checks the saved reaction before offering a retry. The script reverses the patch on exit.

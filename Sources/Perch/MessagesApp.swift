@@ -2,6 +2,20 @@ import AppKit
 
 /// Sends through Messages' AppleScript in an `osascript` child, passing values as argv so nothing needs escaping.
 enum MessagesApp {
+    static var hidden: NSRunningApplication? {
+        guard !MessagesDB.isFixture else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS")
+            .first(where: \.isHidden)
+    }
+
+    static func showIfHidden() async {
+        guard let app = hidden, app.unhide() else { return }
+        for _ in 0..<20 {
+            guard app.isHidden else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     struct SendError: LocalizedError {
         let stderr: String
         var errorDescription: String? {
