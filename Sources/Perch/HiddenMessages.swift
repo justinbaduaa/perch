@@ -37,13 +37,24 @@ nonisolated enum HiddenMessages {
         return try PlatformAPI(accountID: "perch")
     }
 
+    enum ReactionBlock: Error { case messagesHidden, targetUnavailable }
+
     static func react(_ emoji: String, on: Bool, message: String, chat: String) async throws {
         guard let api = try ready(to: "react") else { return }
         let key = tapbacks.first { $0.emoji == emoji }?.key ?? emoji  // a custom emoji tapback goes by the emoji itself
-        if on {
-            try await api.addReaction(threadID: chat, messageID: message, reactionKey: key)
-        } else {
-            try await api.removeReaction(threadID: chat, messageID: message, reactionKey: key)
+        do {
+            if on {
+                try await api.addReaction(threadID: chat, messageID: message, reactionKey: key)
+            } else {
+                try await api.removeReaction(threadID: chat, messageID: message, reactionKey: key)
+            }
+        } catch {
+            let reason = String(describing: error)
+            if reason == "Could not find text to match the reply's message cell"
+                || reason.hasSuffix("message cells showing the target message instead of one") {
+                throw ReactionBlock.targetUnavailable
+            }
+            throw error
         }
     }
 

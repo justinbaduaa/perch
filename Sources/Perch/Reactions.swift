@@ -7,7 +7,7 @@ nonisolated enum ReactionState: Equatable {
 
 @Observable final class Reactions {
     struct Change {
-        enum Phase { case sending, unconfirmed, needsAccess }
+        enum Phase { case sending, unconfirmed, needsAccess, messagesHidden, targetUnavailable }
 
         let id = UUID()
         let desired: String?
@@ -16,6 +16,11 @@ nonisolated enum ReactionState: Equatable {
 
     private(set) var changes: [String: Change] = [:]
     var busy: Bool { changes.values.contains { $0.phase == .sending } }
+
+    func dismiss(_ guid: String) {
+        guard changes[guid]?.phase != .sending else { return }
+        changes[guid] = nil
+    }
 
     func mine(_ message: Message) -> String? {
         guard let change = changes[message.guid], change.phase == .sending else { return message.mine }
@@ -77,6 +82,10 @@ nonisolated enum ReactionState: Equatable {
             try await send(emoji, change.desired != nil)
         } catch is HiddenMessages.Failure {
             return .needsAccess
+        } catch HiddenMessages.ReactionBlock.messagesHidden {
+            return .messagesHidden
+        } catch HiddenMessages.ReactionBlock.targetUnavailable {
+            return .targetUnavailable
         } catch {
             // Messages can save the reaction even if its automation timed out.
         }

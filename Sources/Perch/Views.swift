@@ -551,6 +551,16 @@ struct MessageRow: View, Equatable {
             case .needsAccess:
                 Button("Allow Accessibility") { NSWorkspace.shared.open(Access.accessibility.settings) }
                 Button("Retry") { store.retryReaction(on: message, in: chat) }
+            case .messagesHidden:
+                Text("Messages is hidden.")
+                Button("Show & Retry") { store.retryReaction(on: message, in: chat) }
+                Button("Cancel") { store.reactions.dismiss(message.guid) }
+            case .targetUnavailable:
+                Text("Couldn't identify this reply.")
+                Button("Open in Messages") {
+                    store.reactions.dismiss(message.guid)
+                    store.openInMessages(chat)
+                }
             }
         }
         .font(.caption)

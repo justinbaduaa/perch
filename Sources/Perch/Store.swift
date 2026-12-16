@@ -335,7 +335,11 @@ struct Pending: Identifiable {
 
     func retryReaction(on message: Message, in chat: Chat) {
         guard let change = reactions.changes[message.guid], change.phase != .sending else { return }
-        setReaction(change.desired, on: message, in: chat)
+        Task {
+            if change.phase == .messagesHidden { await MessagesApp.showIfHidden() }
+            guard reactions.changes[message.guid]?.id == change.id else { return }
+            setReaction(change.desired, on: message, in: chat)
+        }
     }
 
     private func setReaction(_ desired: String?, on message: Message, in chat: Chat) {
@@ -343,6 +347,7 @@ struct Pending: Identifiable {
             guard let db = self.db else { throw DBError(message: "Messages is unavailable.") }
             return try await db.myReaction(on: message, chat: chat)
         } send: { emoji, on in
+            guard MessagesApp.hidden == nil else { throw HiddenMessages.ReactionBlock.messagesHidden }
             try await HiddenMessages.react(emoji, on: on, message: message.guid, chat: chat.guid)
         } confirmed: { mine in
             guard let index = self.threads[chat.id]?.firstIndex(where: { $0.guid == message.guid }),

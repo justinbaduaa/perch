@@ -93,3 +93,38 @@ import Testing
     #expect(sends == ["🔥"])
     #expect(confirmed == ["🔥"])
 }
+
+@Test func hiddenMessagesCanBeCancelledOrRetriedAfterALateSave() async {
+    let reactions = Reactions()
+    var saved: String?
+    var attempts = 0
+    func pick(on guid: String) async {
+        await reactions.set("❤️", for: guid, read: { .confirmed(saved) }, send: { _, _ in
+            attempts += 1
+            throw HiddenMessages.ReactionBlock.messagesHidden
+        }, confirmed: { _ in }, waits: [])?.value
+    }
+    await pick(on: "A")
+    await pick(on: "B")
+    #expect(reactions.changes["A"]?.phase == .messagesHidden)
+    reactions.dismiss("A")
+    #expect(reactions.changes["A"] == nil)
+    #expect(reactions.changes["B"]?.phase == .messagesHidden)
+    saved = "❤️"
+    await pick(on: "B")
+    #expect(attempts == 2)
+    #expect(reactions.changes.isEmpty)
+}
+
+@Test func ambiguousReplyStopsWithoutConfirmingOrRepeatingTheReaction() async {
+    let reactions = Reactions()
+    var attempts = 0
+    await reactions.set(nil, for: "reply", read: { .confirmed("👍") }, send: { _, on in
+        #expect(!on)
+        attempts += 1
+        throw HiddenMessages.ReactionBlock.targetUnavailable
+    }, confirmed: { _ in Issue.record("Removed an unverified tapback") }, waits: [])?.value
+    #expect(attempts == 1)
+    #expect(reactions.changes["reply"]?.phase == .targetUnavailable)
+    #expect(!reactions.busy)
+}
