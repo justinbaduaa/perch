@@ -127,6 +127,16 @@ import Testing
         """)
     #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .confirmed(nil))
     #expect(try await messages.messages(chat: 1).first?.mine == nil)
+
+    try write("""
+        WITH RECURSIVE ids(n) AS (VALUES(3) UNION ALL SELECT n + 1 FROM ids WHERE n < 102)
+        INSERT INTO chat (ROWID, guid) SELECT n, 'new-' || n FROM ids;
+        INSERT INTO chat_message_join SELECT ROWID, 1, 20000 + ROWID FROM chat WHERE ROWID >= 3;
+        """)
+    let recent = try await messages.chats()
+    #expect(recent.count == 100 && recent.last?.id == 3)
+    let saved = try await messages.chats(including: [chats[1].guid, "new-5", "deleted"])
+    #expect(saved.map(\.id) == recent.map(\.id) + [2])
 }
 
 /// A pending send stops showing once a matching row from me lands, and not before.
@@ -147,7 +157,7 @@ import Testing
 
 /// The item is as wide as the stack, and the stack sits in the middle of the spread strip, so it opens out from its centre.
 @Test func stripSpreadsFromTheStacksCentre() {
-    for count in 1...6 {
+    for count in 1...(MenuBarSettings.limits.upperBound + 1) {
         let width = AvatarStrip.width(count)
         for spread in [false, true] {
             #expect(AvatarStrip.layout(count, spread: spread).allSatisfy { $0 >= 0 && $0 + AvatarStrip.size <= width })

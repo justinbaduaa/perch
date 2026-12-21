@@ -26,13 +26,14 @@ import Testing
     _ = NSApplication.shared
     let surface = PanelSurface(.chat)
     let material = try #require(surface.subviews.compactMap { $0 as? NSVisualEffectView }.first)
-    let cover = try #require(surface.subviews.compactMap { $0 as? NSBox }.first)
+    let cover = try #require(surface.subviews.last)
     surface.opacity = 1
     #expect(material.isHidden && cover.alphaValue == 1)
     for mode in [NSAppearance.Name.darkAqua, .aqua, .darkAqua] {
         surface.appearance = NSAppearance(named: mode)
         surface.effectiveAppearance.performAsCurrentDrawingAppearance {
-            #expect(cover.fillColor.usingColorSpace(.sRGB) == NSColor.textBackgroundColor.usingColorSpace(.sRGB))
+            cover.updateLayer()
+            #expect(cover.layer?.backgroundColor == NSColor.textBackgroundColor.cgColor)
         }
     }
 

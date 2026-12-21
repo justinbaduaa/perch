@@ -57,7 +57,7 @@ struct PerchAppearance: Codable, Equatable {
 final class PanelSurface: NSView {
     enum Kind { case chat, preview, control }
     private let effect: NSView
-    private let cover = NSBox()
+    private let cover = Cover()
 
     var cornerRadius: CGFloat = 0 {
         didSet {
@@ -66,7 +66,7 @@ final class PanelSurface: NSView {
             } else {
                 effect.layer?.cornerRadius = cornerRadius
             }
-            cover.cornerRadius = cornerRadius
+            cover.layer?.cornerRadius = cornerRadius
         }
     }
 
@@ -91,11 +91,8 @@ final class PanelSurface: NSView {
             effect = material
         }
         super.init(frame: .zero)
-        cover.boxType = .custom
-        cover.fillColor = .textBackgroundColor
+        cover.wantsLayer = true
         cover.alphaValue = opacity
-        cover.borderColor = .separatorColor
-        cover.borderWidth = 1
         // At Solid the floating controls still need glass over their opaque background.
         let layers = kind == .control ? [cover, effect] : [effect, cover]
         for background in layers {
@@ -108,6 +105,18 @@ final class PanelSurface: NSView {
     required init?(coder: NSCoder) { fatalError("not used from nibs") }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// The solid background. An NSBox never drew its fill below full alpha on macOS 27, so the opacity slider did
+    /// nothing and dragging it to Solid left the panel with no background.
+    private final class Cover: NSView {
+        override var wantsUpdateLayer: Bool { true }
+
+        override func updateLayer() {
+            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+            layer?.borderWidth = 1
+        }
+    }
 }
 
 private struct PreviewSurface: NSViewRepresentable {
@@ -121,6 +130,13 @@ private struct PreviewSurface: NSViewRepresentable {
 
     func updateNSView(_ surface: PanelSurface, context: Context) {
         surface.opacity = opacity
+    }
+}
+
+/// The wallpaper behind the previews in settings.
+struct PreviewBackdrop: View {
+    var body: some View {
+        LinearGradient(colors: [.indigo, .teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
@@ -181,8 +197,7 @@ struct AppearanceView: View {
 
     private var preview: some View {
         ZStack {
-            LinearGradient(colors: [.indigo, .teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .overlay(Color.black.opacity(0.14))
+            PreviewBackdrop().overlay(Color.black.opacity(0.14))
             HStack(spacing: 12) {
                 Avatar(image: nil, name: "Jamie", size: 34, cornerRadius: 14)
                     .overlay {

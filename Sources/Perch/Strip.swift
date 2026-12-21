@@ -20,6 +20,7 @@ final class AvatarStrip {
     private var liftedAt: Date?  // when the avatars last left the item for the floating window
     private static let handover: TimeInterval = 0.05
     private(set) var hovered: Int?
+    private var displayedIDs: [Chat.ID] = []
     private(set) var positioning = false
     /// The face a file drag is over, which spreads the strip and rings it as if open.
     var dropTarget: Int? { didSet { if dropTarget != oldValue { update() } } }
@@ -157,8 +158,15 @@ final class AvatarStrip {
     private func render() {
         guard let button = item.button else { return }
         let bar = bar, store = store
+        let ids = bar.map(\.id)
+        if ids != displayedIDs {
+            displayedIDs = ids
+            // The fading strip must never show a chat that just left the bar.
+            lifted.contentView?.isHidden = true
+        }
         button.setAccessibilityLabel(bar.isEmpty ? "Perch" : bar.map(store.name).joined(separator: ", "))
         guard !bar.isEmpty, xs.count == slots else {
+            liftedAt = nil
             button.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "Perch")
             lifted.orderOut(nil)
             return

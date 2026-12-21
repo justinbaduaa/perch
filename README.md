@@ -23,9 +23,18 @@ Perch reloads names and photos when you grant Contacts access or edit a contact.
 
 Choose **Appearance…** in the same menu to follow the system theme or pick Light or Dark. Adjust glass opacity up to 100% for a solid background. Pick a preset or custom color for unread rings. Perch saves changes as you make them.
 
+Choose **Menu Bar…** to decide who shows there. The preview at the top changes as you go.
+
+- **Show up to** sets the most avatars, from 1 to 9. The default is five.
+- Each chat is **Pinned**, **When recent** or **Hidden**. Pinned chats come first, in the order you pinned them, and raise the limit if they need the room. Hidden chats stay out even when they write, but you can still find them in Perch search, and nothing changes in Messages.
+- Turn off **Fill empty spots with recent chats** to show only pinned chats. If there are none, click the Perch icon to search.
+- **Restore Defaults** goes back to five recent chats. **Undo** brings your choices back until you change something or quit Perch.
+
+Right-click an avatar or a search result to pin it, hide it or choose **Show Only This Chat in Menu Bar**. **Show Other Chats Again** in the same menu undoes that.
+
 Press **⌃⌥P** (Control–Option–P) from any app to open chat search. Press it again to close the list.
 
-While the Perch panel has keyboard focus, **⌥↑** and **⌥↓** switch to the previous and next conversations in chat list order. In Search they move the highlight. **⌘1** through **⌘5** open the corresponding menu bar avatars from left to right. **⌘K** opens Search or selects the current query. Perch keeps each draft in memory while you switch chats.
+While the Perch panel has keyboard focus, **⌥↑** and **⌥↓** switch to the previous and next conversations in chat list order. In Search they move the highlight. **⌘1** through **⌘9** open the corresponding menu bar avatars from left to right. **⌘K** opens Search or selects the current query. Perch keeps each draft in memory while you switch chats.
 
 Right-click Perch and choose **Keyboard Shortcuts…** to change any shortcut. Click its field and press the new keys, or click × to turn it off.
 
@@ -43,7 +52,7 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 
 ## Interactions
 
-- The menu bar shows your pinned chats, then the people you talked to last, 5 in all. A new message, in or out, moves that chat forward. Right-click an avatar, or a chat in the list behind "•••", for Messages' conversation menu: Pin, Mark as Read or Unread, Hide Alerts, Open in Messages and Delete… (which asks first).
+- Right-click an avatar or a chat in the list behind "•••" to change its menu bar visibility, mark it as read or unread, hide alerts, open it in Messages or delete it. Perch asks before deleting.
 - Avatars overlap in the menu bar, and the item is only as wide as that stack (85 pt with six slots). When the pointer is over them or the panel is open, they spread out side by side in a glass capsule floating over the menu bar, so nothing else in the menu bar moves. The hovered avatar's name and last activity show in a pill under it.
 - A ring marks an unread chat in the menu bar and chat list. The default color is blue.
 - Click "•••" to see all chats. Type to filter, use ↑ and ↓ to move through the results, and press Return to open the highlighted chat. Return opens the first match if you haven't moved the selection.

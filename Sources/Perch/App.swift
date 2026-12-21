@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func clicked() {
         guard let button = strip.item.button, !strip.positioning else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
+            pill.orderOut(nil)
             let chat = strip.chat(in: strip.slot(at: NSEvent.mouseLocation))
             let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: chat, openChats: openChats,
                                                         checkForUpdates: updater.version.map { _ in updater.checkNow }))

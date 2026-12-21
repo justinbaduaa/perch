@@ -39,7 +39,7 @@ struct Pending: Identifiable {
         }
     }
     @ObservationIgnored var applyAppearance: (PerchAppearance) -> Void = { _ in }
-    private(set) var chats: [Chat] = []
+    private(set) var chats: [Chat]
     /// The last messages of chats opened in the panel. Only the open one is kept up to date; switching back to
     /// another shows what it had while that reloads.
     private(set) var threads: [Int64: [Message]] = [:]
@@ -59,8 +59,16 @@ struct Pending: Identifiable {
     let recorder = Recorder()
     /// Message guid to reminder time. The system keeps the reminders, as pending notifications keyed by guid.
     private(set) var reminders: [String: Date] = [:]
-    /// Chats held at the front of the menu bar, by guid, in the order they were pinned.
-    private(set) var pins = UserDefaults.standard.stringArray(forKey: "pins") ?? []
+    var menuBar: MenuBarSettings {
+        didSet {
+            guard menuBar != oldValue else { return }
+            menuBar.save()
+            menuBarUndo = nil
+            hoverChat = nil
+        }
+    }
+    /// What `replaceMenuBar` replaced, until the next change or a relaunch.
+    private(set) var menuBarUndo: MenuBarSettings?
     /// The chat in the panel. Opening one reads it, as far as the bar's rings go.
     var panelChat: Chat? {
         didSet {
@@ -118,6 +126,11 @@ struct Pending: Identifiable {
     /// Chats on their way out, kept off the bar until chat.db drops them.
     @ObservationIgnored private var deleting: Set<Int64> = []
 
+    init(chats: [Chat] = [], menuBar: MenuBarSettings = .load()) {
+        self.chats = chats
+        self.menuBar = menuBar
+    }
+
     func start() {
         recorder.onScreenEnded = { [unowned self] id, file in
             if let file { stage([file], for: id) }  // a finished capture waits for Send
@@ -143,18 +156,18 @@ struct Pending: Identifiable {
         }
     }
 
-    /// Pinned chats, then the people you talked to last, whoever sent the last message. A chat you're recording
-    /// for goes first, so the recording is one click away after the panel closes.
-    var barChats: [Chat] {
-        let recording = chats.filter { $0.id == recorder.chatID }
-        let pinned = pins.compactMap { guid in chats.first { $0.guid == guid } }
-        var ids = Set<Int64>()
-        return Array((recording + pinned + chats).filter { ids.insert($0.id).inserted }.prefix(5))
+    var barChats: [Chat] { menuBar.visible(in: chats, recording: recorder.chatID) }
+
+    /// Whether the menu bar has room to pin `chat`.
+    func canPin(_ chat: Chat) -> Bool {
+        menuBar[chat] == .pinned || chats.count { menuBar[$0] == .pinned } < MenuBarSettings.limits.upperBound
     }
 
-    func togglePin(_ chat: Chat) {
-        if pins.contains(chat.guid) { pins.removeAll { $0 == chat.guid } } else { pins.append(chat.guid) }
-        UserDefaults.standard.set(pins, forKey: "pins")
+    /// For changes that drop the old choices wholesale: keeps them for Undo.
+    func replaceMenuBar(with new: MenuBarSettings) {
+        let old = menuBar
+        menuBar = new
+        menuBarUndo = old
     }
 
     /// Something they sent that I haven't opened in Perch or answered, or a chat I marked unread.
@@ -407,7 +420,8 @@ struct Pending: Identifiable {
             needsAccess = false
             readError = nil
             if mark != lastMark {
-                chats = try await db.chats().filter { !deleting.contains($0.id) }
+                let saved = menuBar.pins + menuBar.hidden
+                chats = try await db.chats(including: saved).filter { !deleting.contains($0.id) }
                 recentEmoji = HiddenMessages.recentEmoji()
                 lastMark = mark  // only once loaded, so a failed load tries again next tick
             }

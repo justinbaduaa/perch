@@ -103,14 +103,19 @@ actor MessagesDB {
 
     /// Most recently active conversations first. Unread rows are found once through Messages' unread index, and my
     /// newest by walking each chat back from its end: a MAX over each chat's messages took 250 ms on 300k messages.
-    func chats() throws -> [Chat] {
+    func chats(including saved: [String] = []) throws -> [Chat] {
+        // Keep chosen chats and the controls to unhide older threads past the recent 100.
+        let guids = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
         var out: [Chat] = []
         var photos: [(chat: Int, guid: String)] = []
         try query("""
-            WITH top AS (
-              SELECT c.ROWID AS id, c.guid, c.chat_identifier, c.display_name, c.group_id, MAX(cmj.message_date) AS last
-              FROM chat c JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID
-              GROUP BY c.ROWID ORDER BY last DESC LIMIT 100),
+            WITH activity AS (
+              SELECT chat_id AS id, MAX(message_date) AS last FROM chat_message_join GROUP BY chat_id),
+            top AS (
+              SELECT a.id, c.guid, c.chat_identifier, c.display_name, c.group_id, a.last
+              FROM activity a JOIN chat c ON c.ROWID = a.id
+              WHERE a.id IN (SELECT id FROM activity ORDER BY last DESC, id DESC LIMIT 100)
+                OR c.guid IN (SELECT value FROM json_each(?))),
             unread AS MATERIALIZED (
               SELECT j.chat_id, MAX(m.ROWID) AS row FROM message m CROSS JOIN chat_message_join j
               WHERE j.message_id = m.ROWID AND m.is_from_me = 0 AND m.is_read = 0
@@ -123,8 +128,8 @@ actor MessagesDB {
               (SELECT j.message_id FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
                  WHERE j.chat_id = top.id AND m.is_from_me = 1 ORDER BY j.message_id DESC LIMIT 1),
               (SELECT properties FROM chat WHERE ROWID = top.id)
-            FROM top LEFT JOIN unread ON unread.chat_id = top.id ORDER BY last DESC
-            """) { r in
+            FROM top LEFT JOIN unread ON unread.chat_id = top.id ORDER BY last DESC, id DESC
+            """, guids) { r in
             let unread = r.int(7), mine = r.int(8)  // 0 when there is none
             out.append(Chat(
                 id: r.int(0), guid: r.text(1) ?? "", identifier: r.text(2) ?? "",

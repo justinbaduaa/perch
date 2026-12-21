@@ -20,7 +20,7 @@ struct ChatShortcut: Identifiable {
         Self(id: .init("previousChat", initial: .init(.upArrow, modifiers: .option)), title: "Previous chat", action: .move(-1)),
         Self(id: .init("nextChat", initial: .init(.downArrow, modifiers: .option)), title: "Next chat", action: .move(1)),
     ]
-    static let avatars = [KeyboardShortcuts.Key.one, .two, .three, .four, .five].enumerated().map { index, key in
+    static let avatars = [KeyboardShortcuts.Key.one, .two, .three, .four, .five, .six, .seven, .eight, .nine].enumerated().map { index, key in
         Self(id: .init("avatar\(index + 1)", initial: .init(key, modifiers: .command)),
              title: "Avatar \(index + 1)", action: .avatar(index))
     }

@@ -98,8 +98,14 @@ struct PeopleView: View {
                                     }
                                 Text(store.name(chat)).lineLimit(1)
                                 Spacer(minLength: 0)
-                                if store.pins.contains(chat.guid) {
+                                switch store.menuBar[chat] {
+                                case .hidden:
+                                    Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary)
+                                        .accessibilityLabel("Hidden from menu bar")
+                                case .pinned:
                                     Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
+                                        .accessibilityLabel("Pinned")
+                                case .recent: EmptyView()
                                 }
                             }
                             .padding(.horizontal, 10).padding(.vertical, 6)
@@ -155,6 +161,7 @@ struct StripMenu: View {
             Button("Open Chats", action: openChats).globalKeyboardShortcut(.openChats)
             if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
             Button("Set Up \(perchName)…") { store.showSetup(.permissions) }
+            Button("Menu Bar…") { store.showSetup(.menuBar) }
             Button("Appearance…") { store.showSetup(.appearance) }
             Button("Keyboard Shortcuts…") { store.showSetup(.shortcuts) }
             Button("Quit \(perchName)") { NSApp.terminate(nil) }.keyboardShortcut("q")
@@ -168,8 +175,24 @@ struct ChatMenu: View {
     let chat: Chat
 
     var body: some View {
-        let pinned = store.pins.contains(chat.guid), unread = store.isUnread(chat), muted = store.isMuted(chat)
-        Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { store.togglePin(chat) }
+        let unread = store.isUnread(chat), muted = store.isMuted(chat)
+        let shows = store.menuBar[chat]
+        Button(shows == .pinned ? "Unpin" : "Pin", systemImage: shows == .pinned ? "pin.slash" : "pin") {
+            store.menuBar[chat] = shows == .pinned ? .recent : .pinned
+        }
+        .disabled(!store.canPin(chat))
+        if store.menuBar.isOnly(chat) {
+            Button("Show Other Chats Again", systemImage: "person.2") {
+                if let undo = store.menuBarUndo { store.menuBar = undo } else { store.menuBar.showsRecent = true }
+            }
+        } else {
+            Button("Show Only This Chat in Menu Bar", systemImage: "person.crop.square") {
+                store.replaceMenuBar(with: store.menuBar.showingOnly(chat))
+            }
+        }
+        Button(shows == .hidden ? "Unhide in Menu Bar" : "Hide from Menu Bar", systemImage: shows == .hidden ? "eye" : "eye.slash") {
+            store.menuBar[chat] = shows == .hidden ? .recent : .hidden
+        }
         Divider()
         Button(unread ? "Mark as Read" : "Mark as Unread", systemImage: unread ? "envelope.open" : "envelope.badge") {
             store.setRead(chat, unread)

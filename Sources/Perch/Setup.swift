@@ -180,29 +180,28 @@ struct SetupState: Equatable {
     }
 }
 
-enum SetupTab { case permissions, appearance, shortcuts }
+enum SetupTab { case permissions, menuBar, appearance, shortcuts }
 
 struct SetupView: View {
     let permissions: Permissions
-    @Bindable var store: Store
+    let store: Store
     let openChats: () -> Void
 
     var body: some View {
-        SetupPage(state: permissions.state, tab: $store.setupTab, appearance: $store.appearance,
-                  contacts: store.contacts, request: { access in
-                      Task {
-                          await permissions.request(access)
-                          if access == .contacts { store.contacts.refresh() }
-                      }
-                  }, openChats: openChats)
-            .disabled(permissions.requesting)
-            .task(id: store.setupTab) {
-                guard store.setupTab == .permissions else { return }
-                while !Task.isCancelled {
-                    await permissions.refresh()
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                }
+        SetupPage(state: permissions.state, store: store, request: { access in
+            Task {
+                await permissions.request(access)
+                if access == .contacts { store.contacts.refresh() }
             }
+        }, openChats: openChats)
+        .disabled(permissions.requesting)
+        .task(id: store.setupTab) {
+            guard store.setupTab == .permissions else { return }
+            while !Task.isCancelled {
+                await permissions.refresh()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
     }
 }
 
@@ -210,9 +209,7 @@ struct SetupPage: View {
     @State private var defaultShortcuts = ChatShortcut.usingDefaults
     @State private var openShortcut = KeyboardShortcuts.Name.openChats.shortcut
     let state: SetupState
-    @Binding var tab: SetupTab
-    @Binding var appearance: PerchAppearance
-    let contacts: ContactBook
+    @Bindable var store: Store
     let request: (Access) -> Void
     let openChats: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -221,18 +218,19 @@ struct SetupPage: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
-                Text(perchName).font(.title2.bold()).lineLimit(1)
+                Text(perchName).font(.title2.bold()).fixedSize()
                 Spacer(minLength: 0)
-                Picker("Settings", selection: $tab) {
+                Picker("Settings", selection: $store.setupTab) {
                     Text("Permissions").tag(SetupTab.permissions)
+                    Text("Menu Bar").tag(SetupTab.menuBar)
                     Text("Appearance").tag(SetupTab.appearance)
                     Text("Shortcuts").tag(SetupTab.shortcuts)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize()
             }
             .padding(.bottom, 18)
 
-            switch tab {
+            switch store.setupTab {
             case .permissions:
                 section("Required")
                 ForEach(Access.required) { row($0) }
@@ -241,8 +239,10 @@ struct SetupPage: View {
                 Spacer(minLength: 8)
                 Divider()
                 footer.frame(height: 58, alignment: .leading)
+            case .menuBar:
+                MenuBarView(store: store)
             case .appearance:
-                AppearanceView(appearance: $appearance)
+                AppearanceView(appearance: $store.appearance)
             case .shortcuts:
                 section("From any app")
                 shortcutRow(ChatShortcut.global)
@@ -252,7 +252,9 @@ struct SetupPage: View {
                 section("In Perch").padding(.top, 14)
                 ForEach(ChatShortcut.navigation) { shortcutRow($0) }
                 section("Menu bar avatars, left to right").padding(.top, 14)
-                ForEach(ChatShortcut.avatars) { shortcutRow($0) }
+                LazyVGrid(columns: [GridItem(spacing: 32), GridItem()], spacing: 0) {
+                    ForEach(ChatShortcut.avatars) { shortcutRow($0) }
+                }
                 Spacer(minLength: 0)
                 Button("Restore Defaults") {
                     KeyboardShortcuts.reset(ChatShortcut.all.map(\.id))
@@ -264,7 +266,7 @@ struct SetupPage: View {
             }
         }
         .padding(.horizontal, 26).padding(.top, 30).padding(.bottom, 8)
-        .frame(width: 460, height: 564, alignment: .topLeading)
+        .frame(width: 534, height: 564, alignment: .topLeading)
     }
 
     private func shortcutRow(_ shortcut: ChatShortcut) -> some View {
@@ -305,9 +307,9 @@ struct SetupPage: View {
             Spacer(minLength: 4)
             if access == .contacts && action == .granted {
                 Button {
-                    contacts.refresh(force: true)
+                    store.contacts.refresh(force: true)
                 } label: {
-                    if contacts.failed { Text("Retry") }
+                    if store.contacts.failed { Text("Retry") }
                     else { Image(systemName: "arrow.clockwise") }
                 }
                 .help("Reload contact names and photos")
