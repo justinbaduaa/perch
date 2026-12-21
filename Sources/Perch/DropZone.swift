@@ -50,7 +50,7 @@ final class DropZone: NSPanel {
 
     required init?(coder: NSCoder) { fatalError("not used from nibs") }
 
-    /// From the global monitor, on a press in another app: follows it until it's let go, 20 times a second.
+    /// On a press in another app, from the global monitor, or a drag out of the welcome window: follows it until it's let go, 20 times a second.
     func pressed() {
         guard watch == nil else { return }
         let from = NSEvent.mouseLocation

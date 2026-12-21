@@ -100,7 +100,7 @@ nonisolated enum HiddenMessages {
         if MessagesDB.isFixture { return nil }
         let prompt = ["AXTrustedCheckOptionPrompt": true] as CFDictionary  // kAXTrustedCheckOptionPrompt, which Swift 6 flags as shared state
         guard AXIsProcessTrustedWithOptions(prompt) else {
-            throw Failure(errorDescription: "Allow Perch under Accessibility in System Settings to \(action).")
+            throw Failure(errorDescription: "Allow Perch in Privacy & Security settings to \(action).")
         }
         return try api.get()
     }

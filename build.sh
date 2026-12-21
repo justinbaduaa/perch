@@ -11,6 +11,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Perch "$APP/Contents/MacOS/Perch"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Icon/AppIcon.icns "$APP/Contents/Resources/"  # Icon/make.sh redraws it from Icon/Perch.svg
+cp Faces/*.jpg "$APP/Contents/Resources/"  # generated pictures for the welcome pages
 cp -R .build/release/KeyboardShortcuts_KeyboardShortcuts.bundle "$APP/Contents/Resources/"
 cp .build/checkouts/KeyboardShortcuts/license "$APP/Contents/Resources/KeyboardShortcuts-LICENSE.txt"
 cp .build/checkouts/platform-imessage/license.txt "$APP/Contents/Resources/platform-imessage-LICENSE.txt"

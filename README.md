@@ -10,14 +10,14 @@ Download [Perch.dmg](https://github.com/justinbaduaa/perch/releases/latest/downl
 
 Perch updates itself. Every 6 hours it checks GitHub for a newer release, and when there is one it installs it while the panel is closed and relaunches. It only installs a copy signed with Perch's certificate, so permissions carry over. Builds from a checkout (version 0.1) never update.
 
-Setup shows every permission on one screen. Perch needs two to read and send messages.
+The first launch walks you through setup. Perch needs two permissions to read and send messages.
 
-1. Click **Open Settings** next to Full Disk Access and turn on Perch. If Perch is missing, click **+** and select Perch from Applications.
-2. Click **Allow** next to Messages and approve the macOS prompt. If you denied it earlier, click **Open Settings**, expand Perch under Automation and turn on Messages.
+1. Click **Allow** next to Full Disk Access. System Settings opens with a small guide beside it. On macOS 27.2 or earlier, drag Perch from the guide into the list, or turn it on if it's already there. On macOS 27.3 or later, turn on Perch, choose **Bypass System Protections** and confirm. Perch picks up where you left off if macOS restarts it.
+2. Click **Allow** next to Messages and approve the macOS prompt. If you denied it earlier, the button opens System Settings, where you turn on Messages under Perch.
 
-Click **Open Chats** when both rows show **Allowed**. You can also enable Contacts for names and photos, Accessibility for reactions and replies, Microphone for voice notes, Notifications for reminders, and Screen Recording for captures. If you use CleanShot X, it handles screen capture.
+Next come two optional ones, Contacts for names and photos, and Accessibility for reactions and replies. Newer versions of macOS call that second one Device Control and Data Access (27.0 to 27.2) or System & App Protection Override (27.3 and later). Then you try clicking a face, dragging a photo onto one and pressing the shortcut. Nothing is sent unless you click Send, and Perch takes the practice photo back out when you move on. Perch asks for the microphone, notifications and screen recording the first time you use them. If you use CleanShot X, it handles screen capture.
 
-Right-click the menu bar strip and choose **Set Up Perch…** to revisit permissions. Click **Allowed** to manage a permission in System Settings.
+Right-click the menu bar strip and choose **Set Up Perch…** to see every permission or replay the welcome. Click **Allowed** to manage a permission in System Settings.
 
 Perch reloads names and photos when you grant Contacts access or edit a contact. If a phone number still appears, click the refresh arrow next to Contacts to try again.
 

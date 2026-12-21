@@ -102,6 +102,8 @@ struct Pending: Identifiable {
     @ObservationIgnored var showPanel: (Chat) -> Void = { _ in }
     @ObservationIgnored var hidePanel: () -> Void = {}
     @ObservationIgnored var showSetup: (SetupTab) -> Void = { _ in }
+    /// Looks out for a file dragged from Perch's own window to a face. Drags from other apps are noticed without it.
+    @ObservationIgnored var followDrag: () -> Void = {}
 
     @ObservationIgnored private var db: MessagesDB?
     /// chat.db's mark (`MessagesDB.mark`) when the chat list last loaded; any change reloads.
@@ -330,6 +332,11 @@ struct Pending: Identifiable {
 
     func unstage(_ file: URL, from chatID: Int64) {
         withAnimation(.smooth) { drafts[chatID]?.removeAll { $0 == file } }
+    }
+
+    /// Takes `file` back out of every message box.
+    func unstage(_ file: URL) {
+        for id in drafts.keys { drafts[id]?.removeAll { $0.path == file.path } }
     }
 
     /// Sends the staged files, then the text, as Messages does, all into `original`'s thread if given.

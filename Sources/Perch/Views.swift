@@ -572,7 +572,7 @@ struct MessageRow: View, Equatable {
                 Text(change.desired.map { "Couldn't confirm \($0)" } ?? "Couldn't confirm removal")
                 Button("Retry") { store.retryReaction(on: message, in: chat) }
             case .needsAccess:
-                Button("Allow Accessibility") { NSWorkspace.shared.open(Access.accessibility.settings) }
+                Button("Allow \(Access.accessibility.title)") { NSWorkspace.shared.open(Access.accessibility.settings) }
                 Button("Retry") { store.retryReaction(on: message, in: chat) }
             case .messagesHidden:
                 Text("Messages is hidden.")

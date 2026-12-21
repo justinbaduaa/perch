@@ -16,7 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let store = Store()
     private let permissions = Permissions()
     private let updater = Updater()
+    private let guide = SettingsGuide()
+    /// Settings, or the first-launch pages when `onboarding`.
     private var setup: NSWindow?
+    private var onboarding = false
     private lazy var strip = AvatarStrip(store: store)
     private lazy var panel = makePanel()
     private lazy var dropZone = DropZone(strip: strip, store: store)
@@ -44,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.showPanel = { [unowned self] chat in if !store.panelShown || store.panelChat?.id != chat.id { show(chat) } }
         store.hidePanel = { [unowned self] in hidePanel() }
         store.showSetup = { [unowned self] in showSetup($0) }
+        store.followDrag = { [unowned self] in dropZone.pressed() }
         store.applyAppearance = { [unowned self] appearance in
             if NSApp.appearance?.name != appearance.mode.appearance?.name {
                 NSApp.appearance = appearance.mode.appearance
@@ -72,7 +76,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task {
             await permissions.refresh()
             let dismissed = UserDefaults.standard.bool(forKey: "setUp")
-            if permissions.step.opensOnLaunch(dismissed: dismissed) { showSetup() }
+            if let page = OnboardingPage.atLaunch(saved: UserDefaults.standard.onboarding, step: permissions.step, dismissed: dismissed) {
+                showOnboarding(page)
+            }
+        }
+        permissions.waitingChanged = { [unowned self] access in
+            if let access { return guide.show(access) }
+            guide.hide()
+            guard let setup else { return }
+            setup.orderFrontRegardless()  // back from System Settings
+            NSApp.activate()
         }
 
         // The status button is drawn outside this process, so tracking areas on it never fire; watch the pointer instead.
@@ -149,34 +162,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // MARK: Setup
 
     private func showSetup(_ tab: SetupTab = .permissions) {
+        if tab == .permissions, permissions.step != .ready { return showOnboarding(.access) }
         hidePanel()
         store.setupTab = tab
-        if setup == nil {
-            let host = NSHostingView(rootView: SetupView(permissions: permissions, store: store) { [unowned self] in
+        if setup == nil || onboarding {
+            setup?.close()
+            setup = makeSetupWindow(SetupView(permissions: permissions, store: store, replay: { [unowned self] in
+                showOnboarding(.welcome)
+            }) { [unowned self] in
                 setup?.close()
                 show(nil)
             })
-            host.safeAreaRegions = []  // SetupPage leaves room for the title bar.
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
-                                  styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.isMovableByWindowBackground = true
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            window.delegate = self
-            window.center()
-            setup = window
         }
         NSApp.activate()
         setup?.makeKeyAndOrderFront(nil)
     }
 
+    private func showOnboarding(_ page: OnboardingPage) {
+        hidePanel()
+        if !onboarding {
+            setup?.close()
+            UserDefaults.standard.onboarding = page
+            let window = makeSetupWindow(OnboardingView(permissions: permissions, store: store, aim: { [unowned self] in
+                guard let window = setup?.frame else { return .zero }
+                let bar = strip.rect, middle = window.maxY - OnboardingView.sceneHeight / 2
+                return .radians(atan2(bar.midX - window.midX, bar.midY - middle))
+            }, done: { [unowned self] in setup?.close() }, page: page))
+            for button in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] { window.standardWindowButton(button)?.isHidden = true }
+            setup = window
+            onboarding = true
+        }
+        NSApp.activate()
+        setup?.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeSetupWindow(_ content: some View) -> NSWindow {
+        let host = NSHostingView(rootView: content)
+        host.safeAreaRegions = []  // The content leaves room for the title bar.
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.delegate = self
+        window.center()
+        return window
+    }
+
     /// Remember an explicit dismissal once chats are readable. A restart during the first step resumes setup.
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === setup else { return }
-        if store.setupTab == .permissions, permissions.step != .read { UserDefaults.standard.set(true, forKey: "setUp") }
+        if onboarding || store.setupTab == .permissions, permissions.step != .read { UserDefaults.standard.set(true, forKey: "setUp") }
+        if onboarding {
+            UserDefaults.standard.onboarding = nil
+            store.unstage(OnboardingPage.photo)
+        }
+        onboarding = false
         setup = nil  // its view's refresh loop ends with it
+        permissions.stopWaiting()
     }
 
     // MARK: Panel

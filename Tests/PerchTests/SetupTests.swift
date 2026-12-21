@@ -63,3 +63,38 @@ import Testing
     PerchAppearance().save(to: defaults)
     #expect(PerchAppearance.load(from: defaults) == PerchAppearance())
 }
+
+@Test func onboardingResumesAfterFullDiskAccessRestartsPerch() {
+    #expect(OnboardingPage.atLaunch(saved: nil, step: .read, dismissed: false) == .welcome)
+    #expect(OnboardingPage.atLaunch(saved: .access, step: .send, dismissed: false) == .access)
+    #expect(OnboardingPage.atLaunch(saved: .access, step: .ready, dismissed: false) == .access)
+    #expect(OnboardingPage.atLaunch(saved: .click, step: .ready, dismissed: false) == .click)
+    // Access was taken away partway through, or after setup.
+    #expect(OnboardingPage.atLaunch(saved: .click, step: .read, dismissed: false) == .access)
+    #expect(OnboardingPage.atLaunch(saved: nil, step: .read, dismissed: true) == .access)
+    // Set up already, including everyone updating.
+    #expect(OnboardingPage.atLaunch(saved: nil, step: .ready, dismissed: false) == nil)
+    #expect(OnboardingPage.atLaunch(saved: nil, step: .send, dismissed: true) == nil)
+}
+
+@Test func settingsGuideMatchesThePaneAndStaysOnScreen() {
+    #expect(SettingsSteps(for: .fullDisk, confirmsOverride: false).drops)
+    #expect(SettingsSteps(for: .accessibility, confirmsOverride: false).drops)
+    #expect(!SettingsSteps(for: .fullDisk, confirmsOverride: true).drops)
+    #expect(!SettingsSteps(for: .messages, confirmsOverride: false).drops)
+
+    let screen = NSRect(x: 0, y: 0, width: 1512, height: 944), size = NSSize(width: 400, height: 120)
+    let high = SettingsGuide.origin(for: size, against: NSRect(x: 300, y: 300, width: 720, height: 600), on: screen)
+    #expect(high == NSPoint(x: 570, y: 170))  // under the window
+    let tall = SettingsGuide.origin(for: size, against: NSRect(x: 1100, y: 40, width: 720, height: 880), on: screen)
+    #expect(tall == NSPoint(x: 1102, y: 50))  // over its bottom edge, and pulled back from the side
+}
+
+@Test func practicePhotoLeavesEveryMessageBoxAndOnlyThat() {
+    let store = Store(menuBar: MenuBarSettings()), mine = URL(filePath: "/tmp/mine.jpg")
+    store.stage([mine, OnboardingPage.photo], for: 1)
+    store.stage([OnboardingPage.photo], for: 2)
+    store.unstage(OnboardingPage.photo)
+    #expect(store.drafts[1] == [mine])
+    #expect(store.drafts.values.flatMap(\.self) == [mine])  // so an update isn't held up either
+}

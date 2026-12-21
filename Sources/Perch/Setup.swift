@@ -18,7 +18,11 @@ enum Access: CaseIterable, Identifiable {
         case .fullDisk: "Full Disk Access"
         case .contacts: "Contacts"
         case .messages: "Messages"
-        case .accessibility: "Accessibility"
+        // Apple has renamed this pane twice, and it's the name to look for in System Settings.
+        case .accessibility:
+            if SettingsSteps.confirmsOverride { "System & App Protection Override" }
+            else if #available(macOS 27, *) { "Device Control and Data Access" }
+            else { "Accessibility" }
         case .notifications: "Notifications"
         case .microphone: "Microphone"
         case .screen: "Screen Recording"
@@ -102,6 +106,9 @@ struct SetupState: Equatable {
 
     var step: SetupStep { state.step }
     private(set) var requesting = false
+    /// What was last sent to System Settings to turn on, until it's on or the window closes.
+    private(set) var waiting: Access? { didSet { if waiting != oldValue { waitingChanged(waiting) } } }
+    @ObservationIgnored var waitingChanged: (Access?) -> Void = { _ in }
     @ObservationIgnored private var revision = 0
 
     func refresh() async {
@@ -132,12 +139,25 @@ struct SetupState: Equatable {
         if !now.usesCleanShot && CGPreflightScreenCaptureAccess() { now.granted.insert(.screen) }
         guard check == revision else { return }
         if now != state { state = now }
+        if let waiting, now.granted.contains(waiting) { self.waiting = nil }
     }
+
+    /// Notices changes made in System Settings, which sends nothing when they happen.
+    func watch() async {
+        while !Task.isCancelled {
+            await refresh()
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+    }
+
+    func stopWaiting() { waiting = nil }
 
     func request(_ access: Access) async {
         guard !requesting else { return }
-        guard state.action(for: access) == .allow else {
+        let action = state.action(for: access)
+        guard action == .allow else {
             NSWorkspace.shared.open(access.settings)
+            if action == .settings { waiting = access }
             return
         }
         requesting = true
@@ -157,6 +177,7 @@ struct SetupState: Equatable {
             _ = CGRequestScreenCaptureAccess()
         }
         requesting = false
+        if promptedInSettings.contains(access) { waiting = access }
         await refresh()
     }
 
@@ -185,6 +206,7 @@ enum SetupTab { case permissions, menuBar, appearance, shortcuts }
 struct SetupView: View {
     let permissions: Permissions
     let store: Store
+    let replay: () -> Void
     let openChats: () -> Void
 
     var body: some View {
@@ -193,14 +215,11 @@ struct SetupView: View {
                 await permissions.request(access)
                 if access == .contacts { store.contacts.refresh() }
             }
-        }, openChats: openChats)
+        }, replay: replay, openChats: openChats)
         .disabled(permissions.requesting)
         .task(id: store.setupTab) {
             guard store.setupTab == .permissions else { return }
-            while !Task.isCancelled {
-                await permissions.refresh()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
+            await permissions.watch()
         }
     }
 }
@@ -211,6 +230,7 @@ struct SetupPage: View {
     let state: SetupState
     @Bindable var store: Store
     let request: (Access) -> Void
+    let replay: () -> Void
     let openChats: () -> Void
     @Environment(\.colorScheme) private var scheme
 
@@ -353,7 +373,7 @@ struct SetupPage: View {
                  : "Click Allow next to Messages, then approve the macOS prompt.")
         case .ready:
             HStack {
-                Text("Click a face in the menu bar to chat.").font(.callout)
+                Button("Replay Welcome", action: replay).controlSize(.large)
                 Spacer()
                 Button("Open Chats", action: openChats)
                     .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
