@@ -52,6 +52,32 @@ struct PanelRoot: View {
     }
 }
 
+extension View {
+    /// `bar` over the top of a scroll view, whose content fades out as it slides under. The rows add the blur, with
+    /// `frosts`. macOS's own scroll edge effect draws a line under the bar.
+    func frostedTop(height: CGFloat, @ViewBuilder _ bar: () -> some View) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: height) }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.14), location: 0.45),
+                                           .init(color: .black.opacity(0.45), location: 0.75), .init(color: .black, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: height + 14)
+                    Color.black
+                }
+                .ignoresSafeArea()
+            }
+            .overlay(alignment: .top) { bar().frame(height: height) }
+    }
+
+    /// Blurs a row as it goes under a `frostedTop` bar of that height, more the further it's gone.
+    func frosts(under height: CGFloat) -> some View {
+        visualEffect { row, place in
+            row.blur(radius: min(5, max(0, (height + 14 - place.frame(in: .named("panel")).maxY) / 5)))
+        }
+    }
+}
+
 /// The panel's text fields.
 enum PanelField: Hashable {
     case search
@@ -63,12 +89,56 @@ struct PeopleView: View {
     @Bindable var store: Store
     @State private var hovered: Chat.ID?
     @State private var position = ScrollPosition(idType: Chat.ID.self)
+    private static let barHeight: CGFloat = 50
     let focus: FocusState<PanelField?>.Binding
 
     var body: some View {
         let results = store.searchResults
         let selected = store.searchSelection
-        VStack(spacing: 4) {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(results) { chat in
+                    let isSelected = selected == chat.id
+                    Button { open(chat) } label: {
+                        HStack(spacing: 10) {
+                            Avatar(image: store.photo(chat), name: store.name(chat), size: 28, members: store.members(chat))
+                                .overlay {
+                                    if store.isUnread(chat) {
+                                        Circle().strokeBorder(store.appearance.unreadColor, lineWidth: 2)
+                                    }
+                                }
+                            Text(store.name(chat)).lineLimit(1)
+                            Spacer(minLength: 0)
+                            switch store.menuBar[chat] {
+                            case .hidden:
+                                Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityLabel("Hidden from menu bar")
+                            case .pinned:
+                                Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityLabel("Pinned")
+                            case .recent: EmptyView()
+                            }
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .foregroundStyle(isSelected ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
+                        .background(isSelected ? Color(nsColor: .selectedContentBackgroundColor)
+                                    : hovered == chat.id ? Color(nsColor: .systemFill) : .clear,
+                                    in: .rect(cornerRadius: 10, style: .continuous))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .onHover { hovered = $0 ? chat.id : nil }
+                    .contextMenu { ChatMenu(store: store, chat: chat) }
+                    .frosts(under: Self.barHeight)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, 6).padding(.bottom, 8)
+        }
+        .scrollPosition($position)
+        .scrollIndicators(.never)
+        .frostedTop(height: Self.barHeight) {
             TextField("Search", text: $store.searchQuery)
                 .textFieldStyle(.plain)
                 .focused(focus, equals: .search)
@@ -84,48 +154,6 @@ struct PeopleView: View {
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(.quaternary, in: .rect(cornerRadius: 14, style: .continuous))
                 .padding([.horizontal, .top], 12)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(results) { chat in
-                        let isSelected = selected == chat.id
-                        Button { open(chat) } label: {
-                            HStack(spacing: 10) {
-                                Avatar(image: store.photo(chat), name: store.name(chat), size: 28, members: store.members(chat))
-                                    .overlay {
-                                        if store.isUnread(chat) {
-                                            Circle().strokeBorder(store.appearance.unreadColor, lineWidth: 2)
-                                        }
-                                    }
-                                Text(store.name(chat)).lineLimit(1)
-                                Spacer(minLength: 0)
-                                switch store.menuBar[chat] {
-                                case .hidden:
-                                    Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary)
-                                        .accessibilityLabel("Hidden from menu bar")
-                                case .pinned:
-                                    Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
-                                        .accessibilityLabel("Pinned")
-                                case .recent: EmptyView()
-                                }
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .foregroundStyle(isSelected ? Color(nsColor: .alternateSelectedControlTextColor) : .primary)
-                            .background(isSelected ? Color(nsColor: .selectedContentBackgroundColor)
-                                        : hovered == chat.id ? Color(nsColor: .systemFill) : .clear,
-                                        in: .rect(cornerRadius: 10, style: .continuous))
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .onHover { hovered = $0 ? chat.id : nil }
-                        .contextMenu { ChatMenu(store: store, chat: chat) }
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.horizontal, 6).padding(.bottom, 8)
-            }
-            .scrollPosition($position)
-            .scrollIndicators(.never)
         }
         .onChange(of: selected) {
             if let selected { position.scrollTo(id: selected) }
@@ -234,6 +262,7 @@ struct ConversationView: View {
     @State private var pinned = true
     /// The id of the marker after the last row: what "the newest message" scrolls to.
     private static let end = "end"
+    private static let headerHeight: CGFloat = 60
 
     /// A two-finger swipe on one message: finger travel so far, and whether it turned out sideways.
     private struct Swipe {
@@ -265,9 +294,7 @@ struct ConversationView: View {
     private final class RowFrames { var byGuid: [String: CGRect] = [:] }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView {
                 // Every row laid out up front: a lazy stack guesses unseen heights and drops rows' pictures as they
                 // scroll away, so the thread jumped near the top. A thread opens with `MessagesDB.threadLength` messages.
@@ -284,6 +311,7 @@ struct ConversationView: View {
                                    receipt: next == nil && waiting.isEmpty ? m.receipt : nil,
                                    reply: { store.replyTargets[chat.id] = m })
                             .equatable()
+                            .frosts(under: Self.headerHeight)
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("panel")) } action: { rows.byGuid[m.guid] = $0 }
                             .onDisappear { rows.byGuid[m.guid] = nil }
                     }
@@ -320,6 +348,7 @@ struct ConversationView: View {
                 }
                 above = !pinned && new.below > 40
             }
+            .frostedTop(height: Self.headerHeight) { header }
             // Opening the panel, or sending, lands on the newest message, as in Messages and Beeper.
             .onChange(of: store.panelShown) { if store.panelShown { pinned = true; proxy.scrollTo(Self.end, anchor: .bottom) } }
             .onChange(of: waiting.count) { old, new in
@@ -345,7 +374,6 @@ struct ConversationView: View {
             // The thread runs on under the message box, whose glass blurs it, as in Messages.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Composer(store: store, chat: chat, replying: $store.replyTargets[chat.id], focus: focus)
-            }
             }
         }
         .overlay {

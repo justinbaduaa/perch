@@ -1,5 +1,6 @@
 import AppKit
 import Contacts
+import ImageIO
 
 /// Resolves iMessage handles (phone numbers, emails) to Contacts names and photos.
 @Observable final class ContactBook {
@@ -80,6 +81,19 @@ import Contacts
         handle.contains("@") ? handle.lowercased() : String(handle.filter(\.isNumber).suffix(10))
     }
 
+    /// `data` at the size avatars draw. Contacts' own pictures run to 60 KB each, and this keeps one for everyone.
+    nonisolated static func avatarSized(_ data: Data) -> Data {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 96,
+                       kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
+        let out = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return data }
+        let clear = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])?[kCGImagePropertyHasAlpha] as? Bool == true
+        guard let to = CGImageDestinationCreateWithData(out, (clear ? "public.png" : "public.jpeg") as CFString, 1, nil) else { return data }
+        CGImageDestinationAddImage(to, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(to) && out.length < data.count ? out as Data : data
+    }
+
     @concurrent static func fetchAll() async throws -> ([String: Entry], Entry?) {
         let store = CNContactStore()
         let keys: [CNKeyDescriptor] = [
@@ -90,14 +104,17 @@ import Contacts
         ]
         func entry(_ c: CNContact) -> Entry {
             let name = CNContactFormatter.string(from: c, style: .fullName) ?? ""
-            return Entry(name: name, shortName: c.givenName.isEmpty ? name : c.givenName, photo: c.thumbnailImageData)
+            return Entry(name: name, shortName: c.givenName.isEmpty ? name : c.givenName, photo: c.thumbnailImageData.map(avatarSized))
         }
         var out: [String: Entry] = [:]
         try store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
-            let e = entry(c)
-            guard !e.name.isEmpty else { return }
-            for p in c.phoneNumbers { out[key(p.value.stringValue)] = e }
-            for m in c.emailAddresses { out[key(m.value as String)] = e }
+            guard !c.phoneNumbers.isEmpty || !c.emailAddresses.isEmpty else { return }
+            autoreleasepool {
+                let e = entry(c)
+                guard !e.name.isEmpty else { return }
+                for p in c.phoneNumbers { out[key(p.value.stringValue)] = e }
+                for m in c.emailAddresses { out[key(m.value as String)] = e }
+            }
         }
         return (out, (try? store.unifiedMeContactWithKeys(toFetch: keys)).map(entry))
     }

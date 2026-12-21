@@ -153,7 +153,8 @@ struct Pending: Identifiable {
             while true {
                 contacts.refresh()
                 await poll()
-                try? await Task.sleep(for: .seconds(1.5))
+                // The tolerance lets macOS run this along with other wakeups.
+                try? await Task.sleep(for: .seconds(1.5), tolerance: .milliseconds(panelShown ? 0 : 500))
             }
         }
     }

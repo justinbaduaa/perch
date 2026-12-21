@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Settings, or the first-launch pages when `onboarding`.
     private var setup: NSWindow?
     private var onboarding = false
+    private var quitting = false
     private lazy var strip = AvatarStrip(store: store)
     private lazy var panel = makePanel()
     private lazy var dropZone = DropZone(strip: strip, store: store)
@@ -76,7 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task {
             await permissions.refresh()
             let dismissed = UserDefaults.standard.bool(forKey: "setUp")
-            if let page = OnboardingPage.atLaunch(saved: UserDefaults.standard.onboarding, step: permissions.step, dismissed: dismissed) {
+            let offered = UserDefaults.standard.offeredExtras || permissions.state.granted.isSuperset(of: [.contacts, .accessibility])
+            if let page = OnboardingPage.atLaunch(saved: UserDefaults.standard.onboarding, step: permissions.step,
+                                                  dismissed: dismissed, offered: offered) {
                 showOnboarding(page)
             }
         }
@@ -118,7 +121,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// A screen capture outlives the app otherwise, recording with nothing in Perch to stop it.
-    func applicationWillTerminate(_ notification: Notification) { store.recorder.discard() }
+    func applicationWillTerminate(_ notification: Notification) {
+        quitting = true  // the windows close after this
+        store.recorder.discard()
+    }
+
+    /// Opening Perch from Applications while it runs goes back to an unfinished onboarding.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if let page = UserDefaults.standard.onboarding { showOnboarding(page) }
+        return false
+    }
 
     /// Names the hovered avatar in a pill under it, which grows into the panel on click. With the panel open,
     /// its composer says "Switch to …" instead.
@@ -214,10 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Remember an explicit dismissal once chats are readable. A restart during the first step resumes setup.
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === setup else { return }
-        if onboarding || store.setupTab == .permissions, permissions.step != .read { UserDefaults.standard.set(true, forKey: "setUp") }
+        let place = onboarding ? UserDefaults.standard.onboarding?.kept(quitting: quitting) : nil
         if onboarding {
-            UserDefaults.standard.onboarding = nil
+            if place == nil { UserDefaults.standard.offeredExtras = true }
+            UserDefaults.standard.onboarding = place
             store.unstage(OnboardingPage.photo)
+        }
+        if onboarding || store.setupTab == .permissions, !quitting, permissions.step != .read {
+            UserDefaults.standard.set(true, forKey: "setUp")
         }
         onboarding = false
         setup = nil  // its view's refresh loop ends with it

@@ -98,6 +98,8 @@ final class AvatarStrip {
 
     /// Spreads or gathers the strip as the pointer enters or leaves. Returns true when the hovered slot changed.
     func pointerMoved(to at: NSPoint, command: Bool, mouseDown: Bool) -> Bool {
+        // This hears every move on the Mac, nearly all of them below the menu bar, so those stop here.
+        if !inside, !positioning, hovered == nil, let menuBar = item.button?.window?.frame, at.y < menuBar.minY { return false }
         let over = rect.contains(at)
         // Give the native status item the mouse-down, even halfway through the spread animation.
         let moving = positioning ? command || mouseDown : command && over && !mouseDown && dropTarget == nil

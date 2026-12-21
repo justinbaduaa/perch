@@ -9,19 +9,34 @@ enum OnboardingPage: Int, CaseIterable {
     static let photo = Bundle.main.url(forResource: "Lake", withExtension: "jpg") ?? URL(filePath: "/Lake.jpg")
 
     /// Where to open at launch, or nil when there's nothing left to set up. Turning on Full Disk Access restarts
-    /// Perch, so an unfinished run picks up at `saved`.
-    static func atLaunch(saved: Self?, step: SetupStep, dismissed: Bool) -> Self? {
+    /// Perch, so an unfinished run picks up at `saved`. `offered` is whether they've been past the optional access, which
+    /// Perch 1.10 lost along with their place.
+    static func atLaunch(saved: Self?, step: SetupStep, dismissed: Bool, offered: Bool) -> Self? {
         if let saved { return step == .ready || saved == .welcome ? saved : .access }
+        if step == .ready { return offered ? nil : .extras }
         guard step.opensOnLaunch(dismissed: dismissed) else { return nil }
         return dismissed ? .access : .welcome
     }
+
+    /// The place to keep when the window closes on this page. Quitting closes it too, and macOS asks people to quit
+    /// after some grants, so that always keeps it. Closing it by hand is done with it, once Perch has what it needs.
+    func kept(quitting: Bool) -> Self? { quitting || rawValue <= Self.access.rawValue ? self : nil }
 }
 
 extension UserDefaults {
     /// The page an unfinished onboarding is on.
     var onboarding: OnboardingPage? {
         get { (object(forKey: "onboarding") as? Int).flatMap(OnboardingPage.init) }
-        set { set(newValue?.rawValue, forKey: "onboarding") }
+        set {
+            set(newValue?.rawValue, forKey: "onboarding")
+            if let newValue, newValue.rawValue > OnboardingPage.extras.rawValue { offeredExtras = true }
+        }
+    }
+
+    /// Whether they've been asked for Contacts and Accessibility.
+    var offeredExtras: Bool {
+        get { bool(forKey: "offeredExtras") }
+        set { set(newValue, forKey: "offeredExtras") }
     }
 }
 
@@ -85,7 +100,7 @@ struct OnboardingPageView: View {
                 case .access:
                     asks("Connect \(perchName) to Messages", "\(perchName) needs both to read and send your messages.", [.fullDisk, .messages])
                 case .extras:
-                    asks("Add faces and reactions", "Both are optional. You can turn them on later.", [.contacts, .accessibility])
+                    asks("Turn on faces and reactions", "Without these, you’ll see phone numbers and can’t react.", [.contacts, .accessibility])
                 default: scene
                 }
             }
@@ -117,7 +132,7 @@ struct OnboardingPageView: View {
     private var scene: some View {
         VStack(spacing: 0) {
             ZStack {
-                LinearGradient(colors: sky, startPoint: .top, endPoint: .bottom)
+                Sky()
                 switch page {
                 case .click: ArrowScene(aim: aim, done: tried)
                 case .drop: DropScene(aim: aim, done: tried, followDrag: store.followDrag)
@@ -156,17 +171,6 @@ struct OnboardingPageView: View {
         case .shortcut: tried ? "Press \(keys ?? "") again to close the list." : "It works from any app."
         case .ready: "Right-click a face to pin it, hide it or change settings."
         default: "iMessage in your menu bar. Click a face to read and reply."
-        }
-    }
-
-    /// Night to day as you go.
-    private var sky: [Color] {
-        switch page {
-        case .click: [Color(hex: 0x15246B), Color(hex: 0x3F66D8), Color(hex: 0xF5BE9C)]
-        case .drop: [Color(hex: 0x18358C), Color(hex: 0x4B7FE6), Color(hex: 0xF8CEB0)]
-        case .shortcut: [Color(hex: 0x1C46AE), Color(hex: 0x5797F2), Color(hex: 0xFBDDC2)]
-        case .ready: [Color(hex: 0x0A66FF), Color(hex: 0x4FB0FF), Color(hex: 0xCFEBFF)]
-        default: [Color(hex: 0x0B1238), Color(hex: 0x2C4299), Color(hex: 0xE9A08C)]
         }
     }
 
@@ -249,8 +253,24 @@ private extension Color {
 
 // MARK: - Scenes
 
-/// A made-up person for the scenes. build.sh copies the pictures into the app.
-private struct Face: View {
+/// Behind every scene: day in light mode, just after sunset in dark. Superwhisper's two skies, measured top to bottom.
+private struct Sky: View {
+    @Environment(\.colorScheme) private var scheme
+    private static let day = [0x4177D5, 0x4884DC, 0x5A95E4, 0x6FA4E9, 0x87B0EE, 0x9DBBF1, 0xB5C7F6, 0xCED3F9, 0xE1E2FB].map(color)
+    private static let sunset = [0x000000, 0x040922, 0x091345, 0x1A2267, 0x353788, 0x564E9E, 0x7762AF, 0x967BBA, 0xBB99C7].map(color)
+
+    private nonisolated static func color(_ hex: Int) -> Color {
+        Color(.displayP3, red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+
+    var body: some View {
+        LinearGradient(colors: scheme == .dark ? Self.sunset : Self.day,
+                       startPoint: UnitPoint(x: 0.48, y: 0), endPoint: UnitPoint(x: 0.52, y: 1))
+    }
+}
+
+/// A made-up person for the scenes and previews. build.sh copies the pictures into the app.
+struct Face: View {
     static let names = ["Priya", "Theo", "Marcus", "Hana", "Biscuit"]
     let index: Int
     let size: CGFloat
@@ -265,6 +285,7 @@ private struct MenuBarScene: View {
     /// How far the story has got.
     private enum Beat: Int { case rest, hover, press, open, typing, sent }
     @State private var beat = Beat.rest
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let face: CGFloat = 30, picked = 1
 
@@ -284,7 +305,7 @@ private struct MenuBarScene: View {
             .font(.system(size: 15)).foregroundStyle(.white)
             .padding(.trailing, 26)
             .frame(width: OnboardingView.size.width, height: 46)
-            .background(.black.opacity(0.28))
+            .background(.black.opacity(scheme == .dark ? 0.28 : 0.12))
 
             ForEach(0..<5) { i in
                 Face(index: i, size: Self.face)
@@ -327,26 +348,25 @@ private struct MenuBarScene: View {
             .padding(.bottom, 4)
             bubble("Coffee at 10?", mine: false)
             bubble("Already in line. Oat latte?", mine: true).opacity(at(.typing) ? 1 : 0).offset(y: at(.typing) ? 0 : 8)
-            Text("Delivered").font(.system(size: 10, weight: .medium)).foregroundStyle(.white.opacity(0.8))
+            Text("Delivered").font(.system(size: 10, weight: .medium)).opacity(0.8)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .opacity(at(.sent) ? 1 : 0)
             Spacer(minLength: 0)
-            Text("Message").font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
+            Text("Message").font(.system(size: 12)).opacity(0.7)
                 .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                .background(.white.opacity(0.12), in: .capsule)
+                .background(.primary.opacity(scheme == .dark ? 0.12 : 0.07), in: .capsule)
         }
-        .foregroundStyle(.white)
         .padding(14)
         .frame(width: 250, height: 236)
-        .background(Color(hex: 0x1B1E2B).opacity(0.94), in: .rect(cornerRadius: 22))
-        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.16)) }
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+        .background(scheme == .dark ? Color(hex: 0x1B1E2B).opacity(0.94) : .white.opacity(0.94), in: .rect(cornerRadius: 22))
+        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.primary.opacity(scheme == .dark ? 0.16 : 0.08)) }
+        .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.18), radius: 18, y: 10)
     }
 
     private func bubble(_ text: String, mine: Bool) -> some View {
-        Text(text).font(.system(size: 13))
+        Text(text).font(.system(size: 13)).foregroundStyle(mine ? .white : .primary)
             .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(mine ? Color(hex: 0x0A7AFF) : .white.opacity(0.18), in: .rect(cornerRadius: 15))
+            .background(mine ? Color(hex: 0x0A7AFF) : .primary.opacity(scheme == .dark ? 0.18 : 0.09), in: .rect(cornerRadius: 15))
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 }

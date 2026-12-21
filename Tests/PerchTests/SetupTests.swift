@@ -65,16 +65,25 @@ import Testing
 }
 
 @Test func onboardingResumesAfterFullDiskAccessRestartsPerch() {
-    #expect(OnboardingPage.atLaunch(saved: nil, step: .read, dismissed: false) == .welcome)
-    #expect(OnboardingPage.atLaunch(saved: .access, step: .send, dismissed: false) == .access)
-    #expect(OnboardingPage.atLaunch(saved: .access, step: .ready, dismissed: false) == .access)
-    #expect(OnboardingPage.atLaunch(saved: .click, step: .ready, dismissed: false) == .click)
+    func launch(_ saved: OnboardingPage?, _ step: SetupStep, dismissed: Bool = false, offered: Bool = false) -> OnboardingPage? {
+        OnboardingPage.atLaunch(saved: saved, step: step, dismissed: dismissed, offered: offered)
+    }
+    // macOS's Quit & Reopen, partway through any page.
+    for page in OnboardingPage.allCases { #expect(launch(page.kept(quitting: true), .ready) == page) }
+    #expect(launch(OnboardingPage.access.kept(quitting: true), .send) == .access)
+
+    // Closed by hand: comes back until Perch can read and send, then leaves them alone.
+    #expect(launch(OnboardingPage.access.kept(quitting: false), .send, dismissed: true) == .access)
+    #expect(launch(OnboardingPage.click.kept(quitting: false), .ready, dismissed: true, offered: true) == nil)
+
+    #expect(launch(nil, .read) == .welcome)
     // Access was taken away partway through, or after setup.
-    #expect(OnboardingPage.atLaunch(saved: .click, step: .read, dismissed: false) == .access)
-    #expect(OnboardingPage.atLaunch(saved: nil, step: .read, dismissed: true) == .access)
-    // Set up already, including everyone updating.
-    #expect(OnboardingPage.atLaunch(saved: nil, step: .ready, dismissed: false) == nil)
-    #expect(OnboardingPage.atLaunch(saved: nil, step: .send, dismissed: true) == nil)
+    #expect(launch(.click, .read) == .access)
+    #expect(launch(nil, .read, dismissed: true) == .access)
+    #expect(launch(nil, .send, dismissed: true) == nil)
+    // 1.10 forgot their place, so they never saw the optional access. Asked once.
+    #expect(launch(nil, .ready, dismissed: true) == .extras)
+    #expect(launch(nil, .ready, dismissed: true, offered: true) == nil)
 }
 
 @Test func settingsGuideMatchesThePaneAndStaysOnScreen() {
