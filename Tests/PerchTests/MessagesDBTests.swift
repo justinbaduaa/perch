@@ -163,8 +163,8 @@ import Testing
             #expect(AvatarStrip.layout(count, spread: spread).allSatisfy { $0 >= 0 && $0 + AvatarStrip.size <= width })
         }
         let rest = AvatarStrip.layout(count, spread: false)
-        #expect(abs(rest[0] - (width - rest[count - 1] - AvatarStrip.size)) < 0.001)  // centred in the spread strip
-        #expect(abs(rest[count - 1] + AvatarStrip.size - rest[0] - AvatarStrip.stackWidth(count)) < 0.001)  // fills the item
+        #expect(abs(rest[0] - (width - rest[count - 1] - AvatarStrip.size)) <= 1)  // centred in the spread strip, to the half point
+        #expect(abs(rest[count - 1] + AvatarStrip.size - rest[0] - AvatarStrip.stackWidth(count)) <= 1)  // fills the item, whose width is even
     }
 }
 

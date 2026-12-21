@@ -68,6 +68,8 @@ struct MenuBarSettings: Equatable {
 struct MenuBarView: View {
     @Bindable var store: Store
     @State private var query = ""
+    @State private var spread = false
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var bar: MenuBarSettings { store.menuBar }
@@ -77,19 +79,17 @@ struct MenuBarView: View {
         let matches = store.chats.filter { query.isEmpty || store.name($0).localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 12) {
             preview
-            HStack {
-                Text("Show up to").fontWeight(.medium)
+            HStack(spacing: 8) {
+                Picker("Show", selection: $store.menuBar.showsRecent.animation(motion)) {
+                    Text("Pinned and Recent").tag(true)
+                    Text("Only Pinned").tag(false)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer()
-                Text("\(bar.limit) \(bar.limit == 1 ? "chat" : "chats")").monospacedDigit()
-                Stepper("Show up to", value: $store.menuBar.limit.animation(motion), in: MenuBarSettings.limits).labelsHidden()
+                Text("Up to \(bar.limit)").monospacedDigit()
+                Stepper("Most chats to show", value: $store.menuBar.limit.animation(motion), in: MenuBarSettings.limits).labelsHidden()
             }
-            HStack {
-                Text("Fill empty spots with recent chats").fontWeight(.medium)
-                Spacer()
-                Toggle("Fill empty spots with recent chats", isOn: $store.menuBar.showsRecent.animation(motion))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
-            }
-            search.padding(.top, 4)
+            search
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     let pinned = store.chats.count { bar[$0] == .pinned }
@@ -97,9 +97,9 @@ struct MenuBarView: View {
                             bar.pins.compactMap { guid in matches.first { $0.guid == guid } })
                     if bar.showsRecent {
                         section("Hidden", note: "Still in search and Messages", matches.filter { bar[$0] == .hidden })
-                        section("When recent", matches.filter { bar[$0] == .recent })
+                        section("Recent", matches.filter { bar[$0] == .recent })
                     } else {
-                        section("Not shown", matches.filter { bar[$0] != .pinned })
+                        section("Everyone else", matches.filter { bar[$0] != .pinned })
                     }
                 }
             }
@@ -113,38 +113,53 @@ struct MenuBarView: View {
                 if let undo = store.menuBarUndo {
                     Button("Undo") { withAnimation(motion) { store.menuBar = undo } }
                 }
+                Spacer()
+                Text("Hold ⌘ and drag the faces to move them.").font(.callout)
             }
         }
         .padding(.bottom, 16)
     }
 
-    /// The right end of a menu bar, with the chats that show right now.
+    /// The right end of the menu bar as it is right now: faces stacked as in the real one, spreading under the pointer.
     private var preview: some View {
-        let visible = store.barChats
-        return HStack(spacing: 6) {
+        let visible = store.barChats, size: CGFloat = 28, dark = scheme == .dark
+        let scale = size / AvatarStrip.size, shape = RoundedRectangle(cornerRadius: AvatarStrip.corner * scale, style: .continuous)
+        return HStack(spacing: 18) {
+            if visible.isEmpty { Text("Pin a chat to show it here.").font(.callout) }
+            Spacer()
             if visible.isEmpty {
-                Text("Pin a chat to show it here.").font(.callout)
-                Spacer()
                 Image(systemName: "bubble.left.and.bubble.right").accessibilityLabel("Perch icon")
             } else {
-                Spacer()
-                ForEach(visible) { chat in
-                    Avatar(image: store.photo(chat), name: store.name(chat), size: 28, cornerRadius: 11, members: store.members(chat))
-                        .help(store.name(chat))
-                        .accessibilityElement().accessibilityLabel(store.name(chat))
-                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                HStack(spacing: (spread ? AvatarStrip.gap : AvatarStrip.rest - AvatarStrip.size) * scale) {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { i, chat in
+                        Avatar(image: store.photo(chat), name: store.name(chat), size: size, cornerRadius: AvatarStrip.corner * scale,
+                               members: store.members(chat))
+                            .overlay { shape.strokeBorder(AvatarStrip.rim(dark: dark), lineWidth: 1) }
+                            .help(store.name(chat))
+                            .accessibilityElement().accessibilityLabel(store.name(chat))
+                            .zIndex(Double(-i))
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    }
+                    if store.chats.count > visible.count {
+                        Image(systemName: "ellipsis").font(.system(size: 9 * scale, weight: .heavy)).foregroundStyle(.primary)
+                            .frame(width: size, height: size).background(AvatarStrip.moreTile(spread ? 1 : 0, dark: dark), in: shape)
+                            .zIndex(-10).accessibilityHidden(true)
+                    }
                 }
+                .onHover { over in withAnimation(motion) { spread = over } }
             }
             HStack(spacing: 12) {
                 Image(systemName: "wifi")
                 Image(systemName: "battery.75percent")
             }
-            .padding(.leading, 10).accessibilityHidden(true)
+            .accessibilityHidden(true)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .frame(height: 52)
-        .background { PreviewBackdrop().overlay(.black.opacity(0.3)) }
+        // The middle of it, since the whole sky is too much for a strip. Clipping doesn't stop it taking clicks meant for
+        // the tabs above and the buttons below.
+        .background { Sky().frame(height: 160).allowsHitTesting(false) }
         .clipShape(.rect(cornerRadius: 16))
     }
 
@@ -169,29 +184,47 @@ struct MenuBarView: View {
                 if let note { Text(note).foregroundStyle(.secondary) }
             }
             .font(.callout).frame(height: 28)
-            ForEach(chats) { row($0) }
+            ForEach(chats) { MenuBarRow(store: store, chat: $0, motion: motion) }
         }
     }
+}
 
-    private func row(_ chat: Chat) -> some View {
-        let name = store.name(chat)
-        // Without recent chats there are two choices, so a hidden chat reads as not shown.
-        let choice = Binding {
-            bar.showsRecent || bar[chat] == .pinned ? bar[chat] : .recent
-        } set: { new in
-            withAnimation(motion) { store.menuBar[chat] = new }
-        }
+/// A chat with its pin and its eye. A view of its own, so it redraws when it moves to another section: drawn by the list,
+/// it kept the icons and actions it had before the move.
+private struct MenuBarRow: View {
+    let store: Store
+    let chat: Chat
+    let motion: Animation?
+
+    var body: some View {
+        let bar = store.menuBar, name = store.name(chat), choice = bar[chat]
+        let pinned = choice == .pinned, hidden = choice == .hidden && bar.showsRecent
         return HStack(spacing: 10) {
-            Avatar(image: store.photo(chat), name: name, size: 28, members: store.members(chat))
-            Text(name).lineLimit(1).help(name)
+            Avatar(image: store.photo(chat), name: name, size: 28, cornerRadius: 28 * AvatarStrip.corner / AvatarStrip.size,
+                   members: store.members(chat))
+                .opacity(hidden ? 0.45 : 1)
+            Text(name).lineLimit(1).help(name).opacity(hidden ? 0.6 : 1)
             Spacer()
-            Picker("Show \(name) in menu bar", selection: choice) {
-                Text("Pinned").tag(MenuBarSettings.Choice.pinned).selectionDisabled(!store.canPin(chat))
-                Text(bar.showsRecent ? "When recent" : "Don’t show").tag(MenuBarSettings.Choice.recent)
-                if bar.showsRecent { Text("Hidden").tag(MenuBarSettings.Choice.hidden) }
+            toggle("pin", on: pinned, help: pinned ? "Unpin" : store.canPin(chat) ? "Pin, so it always shows" : "Nine chats are pinned already",
+                   label: "Pin \(name)") { store.menuBar[chat] = pinned ? .recent : .pinned }
+                .disabled(!store.canPin(chat))
+            if bar.showsRecent {  // with only pinned chats showing, there's nothing to hide
+                toggle(hidden ? "eye.slash" : "eye", on: hidden, help: hidden ? "Show in the menu bar again" : "Hide from the menu bar",
+                       label: "Hide \(name)") { store.menuBar[chat] = hidden ? .recent : .hidden }
+                    .padding(.trailing, -4)  // lines the eye itself up with the edge, which clips past it
             }
-            .labelsHidden().pickerStyle(.menu).buttonStyle(.borderless).fixedSize()
         }
         .frame(height: 36)
+    }
+
+    /// An icon that fills with the accent color while it's on.
+    private func toggle(_ symbol: String, on: Bool, help: String, label: String, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(motion, action) } label: {
+            Image(systemName: symbol).symbolVariant(on ? .fill : .none).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(on ? Color.accentColor : .primary.opacity(0.55))
+                .frame(width: 28, height: 28).contentShape(.rect)
+        }
+        .buttonStyle(.plain).help(help)
+        .accessibilityLabel(label).accessibilityAddTraits(on ? .isSelected : [])
     }
 }

@@ -90,11 +90,6 @@ nonisolated enum HiddenMessages {
         try await api.updateThread(threadID: chat, muted: muted)
     }
 
-    static func delete(chat: String) async throws {
-        guard let api = try ready(to: "delete chats") else { return }
-        try await api.deleteThread(threadID: chat)
-    }
-
     /// The API, or nil against a fixture database, which has no Messages behind it.
     private static func ready(to action: String) throws -> PlatformAPI? {
         if MessagesDB.isFixture { return nil }

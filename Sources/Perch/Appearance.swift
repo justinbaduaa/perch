@@ -133,15 +133,9 @@ private struct PreviewSurface: NSViewRepresentable {
     }
 }
 
-/// The wallpaper behind the previews in settings.
-struct PreviewBackdrop: View {
-    var body: some View {
-        LinearGradient(colors: [.indigo, .teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-}
-
 struct AppearanceView: View {
     @Binding var appearance: PerchAppearance
+    @Environment(\.colorScheme) private var scheme
     private static let presets: [Color] = [.blue, .teal, .green, .orange, .pink, .purple]
 
     var body: some View {
@@ -183,7 +177,7 @@ struct AppearanceView: View {
     /// Perch as it looks right now: two unread faces in the menu bar, and a chat hanging under one.
     private var preview: some View {
         ZStack(alignment: .topTrailing) {
-            PreviewBackdrop().overlay(.black.opacity(0.14))
+            Sky()
             chat.padding(.top, 44).padding(.trailing, 60)
             HStack(spacing: 5) {
                 Spacer()
@@ -202,11 +196,11 @@ struct AppearanceView: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 14).frame(height: 36)
-            .background(.black.opacity(0.28))
+            .background(.black.opacity(scheme == .dark ? 0.28 : 0.12))
         }
         .frame(height: 204, alignment: .top)
         .clipShape(.rect(cornerRadius: 16))
-        .accessibilityHidden(true)
+        .accessibilityHidden(true).allowsHitTesting(false)  // the chat runs on under the mode pictures
     }
 
     private var chat: some View {

@@ -69,12 +69,14 @@ import Testing
         OnboardingPage.atLaunch(saved: saved, step: step, dismissed: dismissed, offered: offered)
     }
     // macOS's Quit & Reopen, partway through any page.
-    for page in OnboardingPage.allCases { #expect(launch(page.kept(quitting: true), .ready) == page) }
-    #expect(launch(OnboardingPage.access.kept(quitting: true), .send) == .access)
+    for page in OnboardingPage.allCases { #expect(launch(page.kept(quitting: true, step: .ready), .ready) == page) }
+    #expect(launch(OnboardingPage.access.kept(quitting: true, step: .send), .send) == .access)
 
     // Closed by hand: comes back until Perch can read and send, then leaves them alone.
-    #expect(launch(OnboardingPage.access.kept(quitting: false), .send, dismissed: true) == .access)
-    #expect(launch(OnboardingPage.click.kept(quitting: false), .ready, dismissed: true, offered: true) == nil)
+    #expect(launch(OnboardingPage.access.kept(quitting: false, step: .send), .send, dismissed: true) == .access)
+    #expect(launch(OnboardingPage.click.kept(quitting: false, step: .ready), .ready, dismissed: true, offered: true) == nil)
+
+    #expect(launch(OnboardingPage.welcome.kept(quitting: false, step: .ready), .ready, dismissed: true, offered: true) == nil)  // a replay
 
     #expect(launch(nil, .read) == .welcome)
     // Access was taken away partway through, or after setup.
@@ -106,4 +108,55 @@ import Testing
     store.unstage(OnboardingPage.photo)
     #expect(store.drafts[1] == [mine])
     #expect(store.drafts.values.flatMap(\.self) == [mine])  // so an update isn't held up either
+}
+
+@Test func rightClickMenuKeepsToTheChatThenPerch() throws {
+    func items(_ store: Store, _ chat: Chat?) -> [String] {
+        let menu = NSHostingMenu(rootView: StripMenu(store: store, chat: chat, openChats: {}, checkForUpdates: {}))
+        menu.update()
+        return menu.items.drop(while: \.isSeparatorItem).map { $0.isSeparatorItem ? "-" : $0.title }  // macOS hides a first divider
+    }
+    let theo = Chat(id: 1, guid: "any;-;Theo", identifier: "Theo", groupName: nil, handles: ["Theo"])
+    let store = Store(chats: [theo], menuBar: MenuBarSettings())
+    #expect(items(store, theo) == ["Theo", "Open in Messages", "Mark as Unread", "Hide Alerts", "-", "Pin", "Hide from Menu Bar",
+                                   "Show Only Theo", "-", "Settings…", "Check for Updates…", "Quit \(perchName)"])
+    #expect(items(store, nil) == ["Open Chats", "-", "Settings…", "Check for Updates…", "Quit \(perchName)"])
+    store.replaceMenuBar(with: store.menuBar.showingOnly(theo))
+    #expect(items(store, theo).contains("Show Everyone Again"))
+}
+
+@Test func stackedAndFloatingFacesLineUp() {
+    for count in 1...10 {
+        let stack = AvatarStrip.stackWidth(count)
+        #expect(stack.truncatingRemainder(dividingBy: 2) == 0 && AvatarStrip.width(count).truncatingRemainder(dividingBy: 2) == 0)
+        let xs = AvatarStrip.layout(count, spread: false)
+        #expect(xs[0] == xs[0].rounded() && xs[count - 1] + AvatarStrip.size - xs[0] <= stack)  // on whole points, and inside the item
+    }
+}
+
+/// A preview's picture is bigger than it looks, and once covered the tabs above it.
+@Test func previewsLeaveTheControlsAroundThemClickable() async throws {
+    _ = NSApplication.shared
+    let chats = (1...7).map { Chat(id: Int64($0), guid: "any;-;\($0)", identifier: "\($0)", groupName: nil, handles: ["\($0)"]) }
+    let store = Store(chats: chats, menuBar: MenuBarSettings())
+    let host = NSHostingView(rootView: SetupPage(state: SetupState(), store: store, request: { _ in }, replay: {}, openChats: {}))
+    host.safeAreaRegions = []
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    func controls(in view: NSView) -> [NSSegmentedControl] { [view as? NSSegmentedControl].compactMap(\.self) + view.subviews.flatMap(controls) }
+    for (tab, count) in [(SetupTab.menuBar, 2), (.appearance, 1)] {
+        store.setupTab = tab
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        let found = controls(in: host)
+        #expect(found.count == count)
+        for control in found {
+            for part in [0.1, 0.5, 0.9] {
+                let point = control.convert(NSPoint(x: control.bounds.width * part, y: control.bounds.midY), to: host.superview)
+                #expect(host.hitTest(point) is NSSegmentedControl, "\(tab) at \(part)")
+            }
+        }
+    }
 }

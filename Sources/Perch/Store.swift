@@ -30,7 +30,8 @@ struct Pending: Identifiable {
 
 /// App state. Polls chat.db off the main thread, and keeps the open chat's thread loaded.
 @Observable final class Store {
-    var setupTab: SetupTab = .permissions
+    /// The settings page, which Settings… goes back to.
+    var setupTab: SetupTab = .menuBar
     var appearance = PerchAppearance.load() {
         didSet {
             guard appearance != oldValue else { return }
@@ -104,6 +105,8 @@ struct Pending: Identifiable {
     @ObservationIgnored var showSetup: (SetupTab) -> Void = { _ in }
     /// Looks out for a file dragged from Perch's own window to a face. Drags from other apps are noticed without it.
     @ObservationIgnored var followDrag: () -> Void = {}
+    /// Starts or stops the welcome's demonstration of dragging the photo to a face.
+    @ObservationIgnored var showDragDemo: (Bool) -> Void = { _ in }
 
     @ObservationIgnored private var db: MessagesDB?
     /// chat.db's mark (`MessagesDB.mark`) when the chat list last loaded; any change reloads.
@@ -125,8 +128,6 @@ struct Pending: Identifiable {
     /// Messages' Hide Alerts list, as of the last poll, and what Perch has set since.
     private var mutedKeys: Set<String> = []
     private var mutedOverride: [String: Bool] = [:]
-    /// Chats on their way out, kept off the bar until chat.db drops them.
-    @ObservationIgnored private var deleting: Set<Int64> = []
 
     init(chats: [Chat] = [], menuBar: MenuBarSettings = .load()) {
         self.chats = chats
@@ -219,24 +220,6 @@ struct Pending: Identifiable {
         mutedOverride = mutedOverride.filter { guid, muted in  // drop what Messages has caught up with
             guard let chat = chats.first(where: { $0.guid == guid }) else { return false }
             return mutedKeys.contains(chat.muteKey) != muted
-        }
-    }
-
-    /// Asks first, as Messages does, then deletes the conversation in Messages.
-    func confirmDelete(_ chat: Chat) {
-        let alert = NSAlert()
-        alert.messageText = "Delete your conversation with \(name(chat))?"
-        alert.informativeText = "It's deleted in Messages too. This can't be undone."
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate()
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if panelChat?.id == chat.id { hidePanel() }
-        deleting.insert(chat.id)
-        withAnimation(.smooth) { chats.removeAll { $0.id == chat.id } }
-        inMessages { try await HiddenMessages.delete(chat: chat.guid) } undo: {
-            self.deleting.remove(chat.id)
-            self.lastMark = nil  // reload, which brings it back
         }
     }
 
@@ -429,7 +412,7 @@ struct Pending: Identifiable {
             readError = nil
             if mark != lastMark {
                 let saved = menuBar.pins + menuBar.hidden
-                chats = try await db.chats(including: saved).filter { !deleting.contains($0.id) }
+                chats = try await db.chats(including: saved)
                 recentEmoji = HiddenMessages.recentEmoji()
                 lastMark = mark  // only once loaded, so a failed load tries again next tick
             }

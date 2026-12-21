@@ -8,7 +8,12 @@ let perchName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") 
 /// SwiftUI owns the lifecycle so the app gets a standard main menu (Cmd-C/V/Q work in the panel).
 @main struct PerchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    var body: some Scene { Settings { EmptyView() } }
+    var body: some Scene {
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) { Button("Settings…") { delegate.openSettings() }.keyboardShortcut(",") }
+            }
+    }
 }
 
 /// Clicking an avatar in the strip shows its name in a pill, which grows into a glass panel with the conversation.
@@ -17,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let permissions = Permissions()
     private let updater = Updater()
     private let guide = SettingsGuide()
+    private let dragDemo = DragDemo()
     /// Settings, or the first-launch pages when `onboarding`.
     private var setup: NSWindow?
     private var onboarding = false
@@ -49,6 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.hidePanel = { [unowned self] in hidePanel() }
         store.showSetup = { [unowned self] in showSetup($0) }
         store.followDrag = { [unowned self] in dropZone.pressed() }
+        store.showDragDemo = { [unowned self] on in
+            guard on, onboarding, let window = setup, window.isKeyWindow, !strip.bar.isEmpty else { return dragDemo.hide() }
+            let slot = min(2, strip.bar.count - 1), anchor = strip.anchor(under: slot)
+            dragDemo.show(from: NSPoint(x: window.frame.midX, y: window.frame.maxY - DropScene.photoY),
+                          to: NSPoint(x: anchor.x, y: strip.rect.midY)) { [unowned self] over in strip.dropTarget = over ? slot : nil }
+        }
         store.applyAppearance = { [unowned self] appearance in
             if NSApp.appearance?.name != appearance.mode.appearance?.name {
                 NSApp.appearance = appearance.mode.appearance
@@ -126,9 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.recorder.discard()
     }
 
-    /// Opening Perch from Applications while it runs goes back to an unfinished onboarding.
+    /// A click on the Dock icon, or opening Perch from Applications while it runs, goes back to the open window or an
+    /// unfinished onboarding.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if let page = UserDefaults.standard.onboarding { showOnboarding(page) }
+        if setup != nil { bringSetupForward() }
+        else if let page = UserDefaults.standard.onboarding { showOnboarding(page) }
         return false
     }
 
@@ -186,8 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 show(nil)
             })
         }
-        NSApp.activate()
-        setup?.makeKeyAndOrderFront(nil)
+        bringSetupForward()
     }
 
     private func showOnboarding(_ page: OnboardingPage) {
@@ -204,6 +217,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setup = window
             onboarding = true
         }
+        bringSetupForward()
+    }
+
+    func openSettings() { showSetup(store.setupTab) }
+
+    /// Perch lives in the menu bar, except while this window is open: then it's in the Dock and ⌘-Tab too, so there's a
+    /// way back to it.
+    private func bringSetupForward() {
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         setup?.makeKeyAndOrderFront(nil)
     }
@@ -226,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Remember an explicit dismissal once chats are readable. A restart during the first step resumes setup.
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === setup else { return }
-        let place = onboarding ? UserDefaults.standard.onboarding?.kept(quitting: quitting) : nil
+        let place = onboarding ? UserDefaults.standard.onboarding?.kept(quitting: quitting, step: permissions.step) : nil
         if onboarding {
             if place == nil { UserDefaults.standard.offeredExtras = true }
             UserDefaults.standard.onboarding = place
@@ -236,8 +258,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             UserDefaults.standard.set(true, forKey: "setUp")
         }
         onboarding = false
+        dragDemo.hide()
         setup = nil  // its view's refresh loop ends with it
         permissions.stopWaiting()
+        guard !quitting else { return }
+        Task {  // on the next turn, since another setup window may be taking this one's place
+            guard setup == nil else { return }
+            NSApp.setActivationPolicy(.accessory)
+            guard store.panelShown else { return }
+            NSApp.activate()  // leaving the Dock can take the keyboard from the chat that just opened
+            panel.makeKey()
+        }
     }
 
     // MARK: Panel

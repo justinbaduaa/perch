@@ -56,7 +56,9 @@ final class AvatarStrip {
     /// The spread strip's width.
     static func width(_ count: Int) -> CGFloat { count == 0 ? 0 : CGFloat(count) * size + CGFloat(count - 1) * gap }
     /// The item's width: the overlapped stack.
-    static func stackWidth(_ count: Int) -> CGFloat { count == 0 ? 0 : CGFloat(count - 1) * rest + size }
+    /// Always even. The middle of an odd width is on a half point, which macOS rounds one way for the item and the other
+    /// for the floating window, so the faces jumped a point when one took over from the other.
+    static func stackWidth(_ count: Int) -> CGFloat { count == 0 ? 0 : ((CGFloat(count - 1) * rest + size) / 2).rounded(.up) * 2 }
 
     /// The item on screen.
     private var itemFrame: NSRect? {
@@ -141,12 +143,15 @@ final class AvatarStrip {
     /// "•••"'s tile, lightening as the strip opens. Solid, because the menu bar and the floating window draw see-through
     /// colours differently and it would jump at the hand-over. In the dark, these are the shades 45% grey had over the
     /// bare bar and over the capsule.
-    private static func moreTile(_ opened: CGFloat, dark: Bool) -> Color {
+    static func moreTile(_ opened: CGFloat, dark: Bool) -> Color {
         guard dark else { return Color(white: 0.72) }
         let rest: [CGFloat] = [0x65, 0x60, 0x5A], spread: [CGFloat] = [0x7B, 0x76, 0x73]
         let c = zip(rest, spread).map { ($0 + ($1 - $0) * opened) / 255 }
         return Color(red: c[0], green: c[1], blue: c[2])
     }
+
+    /// Reads as a cut between stacked avatars.
+    static func rim(dark: Bool) -> Color { dark ? .black.opacity(0.45) : .white.opacity(0.85) }
 
     /// Draws, and draws again when anything it drew from changes: chats, pins, rings, contacts, the open chat.
     private func draw() {
@@ -176,7 +181,7 @@ final class AvatarStrip {
         let appearance = store.appearance
         let dark = (appearance.mode.appearance ?? button.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         if lifted.glass.opacity != appearance.opacity { lifted.glass.opacity = appearance.opacity }
-        let rim = dark ? Color.black.opacity(0.45) : Color.white.opacity(0.85)  // reads as a cut between stacked avatars
+        let rim = Self.rim(dark: dark)
         let shape = RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
         // Off the stack (spread, or on the way), the avatars draw in the floating window; at rest, in the item itself.
         let stack = Self.layout(slots, spread: false), floating = slots > 1 && (spread || xs != stack)
@@ -272,8 +277,11 @@ private final class Lifted: NSPanel {
     /// Draws `image` (the strip, `AvatarStrip.width` wide) across `frame`, with the capsule around the avatars at `xs`.
     /// `opened` runs from 0 on the stack to 1 spread, and fades the capsule in with it.
     func show(_ image: NSImage?, xs: [CGFloat], opened: CGFloat, over frame: NSRect, clickable: Bool) {
-        fading?.cancel()
-        fading = nil
+        if fading != nil {
+            fading?.cancel()
+            fading = nil
+            opaque()
+        }
         if self.frame != frame { setFrame(frame, display: false) }
         let size = AvatarStrip.size, inset = AvatarStrip.pad, y = (frame.height - size) / 2, pad = min(inset, y)
         avatars.frame = NSRect(x: inset, y: y, width: frame.width - 2 * inset, height: size)
@@ -296,8 +304,23 @@ private final class Lifted: NSPanel {
         fading = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
+            // Faded rather than cut: macOS can draw the item half a point from where it says it is.
+            await NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.2
+                contentView?.animator().alphaValue = 0
+            }
+            guard !Task.isCancelled else { return }
             contentView?.isHidden = true
+            opaque()
             fading = nil
+        }
+    }
+
+    /// Undoes a fade, even one still running.
+    private func opaque() {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            contentView?.animator().alphaValue = 1
         }
     }
 }

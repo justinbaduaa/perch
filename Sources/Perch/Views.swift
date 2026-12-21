@@ -172,7 +172,7 @@ struct PeopleView: View {
     }
 }
 
-/// The strip's right-click menu: the menu of the chat under the pointer, if any, then Perch's own.
+/// The strip's right-click menu: what you can do with the chat under the pointer, if any, then Perch itself.
 struct StripMenu: View {
     let store: Store
     let chat: Chat?
@@ -182,22 +182,23 @@ struct StripMenu: View {
 
     var body: some View {
         if let chat {
-            Section(store.name(chat)) { ChatMenu(store: store, chat: chat) }
+            Section(store.name(chat)) { ChatMenu(store: store, chat: chat) }  // brings its own divider
+        } else {
+            Button("Open Chats", action: openChats).globalKeyboardShortcut(.openChats)
             Divider()
         }
-        Section("⌘-drag to move Perch") {
-            Button("Open Chats", action: openChats).globalKeyboardShortcut(.openChats)
-            if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
+        if store.needsAccess {
             Button("Set Up \(perchName)…") { store.showSetup(.permissions) }
-            Button("Menu Bar…") { store.showSetup(.menuBar) }
-            Button("Appearance…") { store.showSetup(.appearance) }
-            Button("Keyboard Shortcuts…") { store.showSetup(.shortcuts) }
-            Button("Quit \(perchName)") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        } else {
+            Button("Settings…") { store.showSetup(store.setupTab) }
         }
+        if let checkForUpdates { Button("Check for Updates…", action: checkForUpdates) }
+        Button("Quit \(perchName)") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 
-/// Messages' menu for a conversation, on the strip and in the list behind "•••".
+/// The menu for a conversation, on the strip and in the list behind "•••": what Messages offers, then its place in the
+/// menu bar.
 struct ChatMenu: View {
     let store: Store
     let chat: Chat
@@ -205,31 +206,28 @@ struct ChatMenu: View {
     var body: some View {
         let unread = store.isUnread(chat), muted = store.isMuted(chat)
         let shows = store.menuBar[chat]
-        Button(shows == .pinned ? "Unpin" : "Pin", systemImage: shows == .pinned ? "pin.slash" : "pin") {
-            store.menuBar[chat] = shows == .pinned ? .recent : .pinned
-        }
-        .disabled(!store.canPin(chat))
-        if store.menuBar.isOnly(chat) {
-            Button("Show Other Chats Again", systemImage: "person.2") {
-                if let undo = store.menuBarUndo { store.menuBar = undo } else { store.menuBar.showsRecent = true }
-            }
-        } else {
-            Button("Show Only This Chat in Menu Bar", systemImage: "person.crop.square") {
-                store.replaceMenuBar(with: store.menuBar.showingOnly(chat))
-            }
-        }
-        Button(shows == .hidden ? "Unhide in Menu Bar" : "Hide from Menu Bar", systemImage: shows == .hidden ? "eye" : "eye.slash") {
-            store.menuBar[chat] = shows == .hidden ? .recent : .hidden
-        }
-        Divider()
+        Button("Open in Messages", systemImage: "message") { store.openInMessages(chat) }
         Button(unread ? "Mark as Read" : "Mark as Unread", systemImage: unread ? "envelope.open" : "envelope.badge") {
             store.setRead(chat, unread)
         }
         Button(muted ? "Show Alerts" : "Hide Alerts", systemImage: muted ? "bell" : "bell.slash") { store.setMuted(chat, !muted) }
         Divider()
-        Button("Open in Messages", systemImage: "message") { store.openInMessages(chat) }
-        Divider()
-        Button("Delete…", systemImage: "trash", role: .destructive) { store.confirmDelete(chat) }
+        Button(shows == .pinned ? "Unpin" : "Pin", systemImage: shows == .pinned ? "pin.slash" : "pin") {
+            store.menuBar[chat] = shows == .pinned ? .recent : .pinned
+        }
+        .disabled(!store.canPin(chat))
+        Button(shows == .hidden ? "Unhide in Menu Bar" : "Hide from Menu Bar", systemImage: shows == .hidden ? "eye" : "eye.slash") {
+            store.menuBar[chat] = shows == .hidden ? .recent : .hidden
+        }
+        if store.menuBar.isOnly(chat) {
+            Button("Show Everyone Again", systemImage: "person.2") {
+                if let undo = store.menuBarUndo { store.menuBar = undo } else { store.menuBar.showsRecent = true }
+            }
+        } else {
+            Button("Show Only \(chat.isGroup ? "This Group" : store.shortName(chat))", systemImage: "person.crop.square") {
+                store.replaceMenuBar(with: store.menuBar.showingOnly(chat))
+            }
+        }
     }
 }
 

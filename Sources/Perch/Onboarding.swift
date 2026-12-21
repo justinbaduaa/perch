@@ -20,7 +20,7 @@ enum OnboardingPage: Int, CaseIterable {
 
     /// The place to keep when the window closes on this page. Quitting closes it too, and macOS asks people to quit
     /// after some grants, so that always keeps it. Closing it by hand is done with it, once Perch has what it needs.
-    func kept(quitting: Bool) -> Self? { quitting || rawValue <= Self.access.rawValue ? self : nil }
+    func kept(quitting: Bool, step: SetupStep) -> Self? { quitting || step != .ready ? self : nil }
 }
 
 extension UserDefaults {
@@ -135,7 +135,7 @@ struct OnboardingPageView: View {
                 Sky()
                 switch page {
                 case .click: ArrowScene(aim: aim, done: tried)
-                case .drop: DropScene(aim: aim, done: tried, followDrag: store.followDrag)
+                case .drop: DropScene(aim: aim, done: tried, followDrag: store.followDrag, showDemo: store.showDragDemo)
                 case .shortcut: KeyboardScene(keys: keys ?? "")
                 case .ready: WireScene()
                 default: MenuBarScene()
@@ -167,7 +167,7 @@ struct OnboardingPageView: View {
     private var detail: String {
         switch page {
         case .click: tried ? "Click anywhere else to close it." : store.barChats.isEmpty ? "It opens your chats." : "It opens your messages with that person."
-        case .drop: tried ? "Nothing goes out until you click Send. Click anywhere else to close." : "It works with any file, from any app."
+        case .drop: tried ? "Nothing goes out until you click Send. Click anywhere else to close." : "Pull it up to your menu bar. Any file works."
         case .shortcut: tried ? "Press \(keys ?? "") again to close the list." : "It works from any app."
         case .ready: "Right-click a face to pin it, hide it or change settings."
         default: "iMessage in your menu bar. Click a face to read and reply."
@@ -253,8 +253,8 @@ private extension Color {
 
 // MARK: - Scenes
 
-/// Behind every scene: day in light mode, just after sunset in dark. Superwhisper's two skies, measured top to bottom.
-private struct Sky: View {
+/// Behind every scene, and the previews in settings: day in light mode, just after sunset in dark. Superwhisper's two skies, measured top to bottom.
+struct Sky: View {
     @Environment(\.colorScheme) private var scheme
     private static let day = [0x4177D5, 0x4884DC, 0x5A95E4, 0x6FA4E9, 0x87B0EE, 0x9DBBF1, 0xB5C7F6, 0xCED3F9, 0xE1E2FB].map(color)
     private static let sunset = [0x000000, 0x040922, 0x091345, 0x1A2267, 0x353788, 0x564E9E, 0x7762AF, 0x967BBA, 0xBB99C7].map(color)
@@ -407,12 +407,20 @@ private struct ArrowScene: View {
     }
 }
 
-/// A photo to drag to the real avatars.
-private struct DropScene: View {
+/// A photo to drag to the real avatars, and a hand that shows how until they reach for it.
+struct DropScene: View {
+    /// The photo's middle, from the top of the window.
+    static let photoY = OnboardingView.sceneHeight / 2 + 58
     let aim: () -> Angle
     let done: Bool
     let followDrag: () -> Void
+    let showDemo: (Bool) -> Void
     @State private var moving = false
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var active
+    /// Shows the demo only while this window is in front and they haven't reached for the photo.
+    private var demo: Bool { active && !hovering && !moving && !done && !reduceMotion }
     private static let picture = NSImage(contentsOf: OnboardingPage.photo)
 
     var body: some View {
@@ -429,11 +437,17 @@ private struct DropScene: View {
                             if now { followDrag() }
                         }
                     }
+                    .onHover { hovering = $0 }
+                    .scaleEffect(hovering && !moving ? 1.05 : 1)
+                    .animation(.smooth(duration: 0.15), value: hovering)
                     .opacity(moving ? 0.35 : 1)
                     .offset(y: 58)
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
         }
+        .onChange(of: demo, initial: true) { showDemo(demo) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMoveNotification)) { _ in showDemo(demo) }
+        .onDisappear { showDemo(false) }
     }
 }
 
