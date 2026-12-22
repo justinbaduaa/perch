@@ -343,50 +343,53 @@ struct ConversationView: View {
         let replies = Dictionary(grouping: all.compactMap(\.replyTo), by: \.self).mapValues(\.count)
         ScrollViewReader { proxy in
             ScrollView {
-                // Every row laid out up front: a lazy stack guesses unseen heights and drops rows' pictures as they
-                // scroll away, so the thread jumped near the top. A thread opens with `MessagesDB.threadLength` messages.
                 VStack(spacing: 0) {
-                    ForEach(Array(all.enumerated()), id: \.element.id) { i, m in
-                        if i == 0 || m.date.timeIntervalSince(all[i - 1].date) > 3600 {
-                            Text(separator.string(from: m.date))
-                                .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6).padding(.bottom, Collapse.gap)
-                        }
-                        let next = i + 1 < all.count ? all[i + 1] : nil
-                        if let original = quoted(m, after: i > 0 ? all[i - 1] : nil) {
-                            ThreadLink(original: original, reply: m, replies: replies[original.guid] ?? 0) { openThread(original) }
-                                .collapses(store.unsent.contains(m.guid) && next?.replyTo != m.replyTo)
+                    // Every row laid out up front: a lazy stack guesses unseen heights and drops rows' pictures as they
+                    // scroll away, so the thread jumped near the top. A thread opens with `MessagesDB.threadLength` messages.
+                    VStack(spacing: 0) {
+                        ForEach(Array(all.enumerated()), id: \.element.id) { i, m in
+                            if i == 0 || m.date.timeIntervalSince(all[i - 1].date) > 3600 {
+                                Text(separator.string(from: m.date))
+                                    .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6).padding(.bottom, Collapse.gap)
+                            }
+                            let next = i + 1 < all.count ? all[i + 1] : nil
+                            if let original = quoted(m, after: i > 0 ? all[i - 1] : nil) {
+                                ThreadLink(original: original, reply: m, replies: replies[original.guid] ?? 0) { openThread(original) }
+                                    .collapses(store.unsent.contains(m.guid) && next?.replyTo != m.replyTo)
+                                    .frosts(under: Self.headerHeight)
+                            }
+                            MessageRow(store: store, chat: chat, message: m,
+                                       showAvatar: showsAvatar(m, before: next),
+                                       swipe: pull(m),
+                                       receipt: next == nil ? m.receipt : nil,
+                                       reply: { openThread(m) })
+                                .equatable()
+                                .modifier(PopIn(m.isPending))
                                 .frosts(under: Self.headerHeight)
+                                // Its guid is part of this, so it's reported again when a send gets one.
+                                .onGeometryChange(for: [String: CGRect].self) { [m.guid: $0.frame(in: .named("panel"))] } action: { if !m.isPending { rows.byGuid.merge($0) { $1 } } }
+                                .onDisappear { rows.byGuid[m.guid] = nil }
+                                // The open thread's messages leave the chat for the middle.
+                                .opacity(store.openThread[chat.id] == m.thread ? 0 : 1)
+                                // Room after a reply, so what it answers above and the chat below stay apart.
+                                .padding(.bottom, m.replyTo != nil && next != nil && next?.replyTo != m.replyTo && replies[m.guid] == nil ? 10 : 0)
+                                .collapses(store.unsent.contains(m.guid))
+                                .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
+                            if let count = replies[m.guid] {
+                                ThreadCount(count: count, mine: m.fromMe) { openThread(m) }
+                                    .collapses(!store.unsent.isEmpty && all.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) })
+                                    .frosts(under: Self.headerHeight)
+                            }
                         }
-                        MessageRow(store: store, chat: chat, message: m,
-                                   showAvatar: showsAvatar(m, before: next),
-                                   swipe: pull(m),
-                                   receipt: next == nil ? m.receipt : nil,
-                                   reply: { openThread(m) })
-                            .equatable()
-                            .modifier(PopIn(m.isPending))
-                            .frosts(under: Self.headerHeight)
-                            // Its guid is part of this, so it's reported again when a send gets one.
-                            .onGeometryChange(for: [String: CGRect].self) { [m.guid: $0.frame(in: .named("panel"))] } action: { if !m.isPending { rows.byGuid.merge($0) { $1 } } }
-                            .onDisappear { rows.byGuid[m.guid] = nil }
-                            // The open thread's messages leave the chat for the middle.
-                            .opacity(store.openThread[chat.id] == m.thread ? 0 : 1)
-                            // Room after a reply, so what it answers above and the chat below stay apart.
-                            .padding(.bottom, m.replyTo != nil && next != nil && next?.replyTo != m.replyTo && replies[m.guid] == nil ? 10 : 0)
-                            .collapses(store.unsent.contains(m.guid))
-                            .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
-                        if let count = replies[m.guid] {
-                            ThreadCount(count: count, mine: m.fromMe) { openThread(m) }
-                                .collapses(!store.unsent.isEmpty && all.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) })
-                                .frosts(under: Self.headerHeight)
-                        }
+                        if store.activity.typing { TypingDots(photo: store.photo(chat), name: store.name(chat)).padding(.bottom, Collapse.gap) }
+                        if let silenced { silencedNote(silenced).padding(.bottom, Collapse.gap) }
                     }
-                    if store.activity.typing { TypingDots(photo: store.photo(chat), name: store.name(chat)).padding(.bottom, Collapse.gap) }
-                    if let silenced { silencedNote(silenced).padding(.bottom, Collapse.gap) }
+                    .padding(.horizontal, 12)
+                    .modifier(Glide(top: gliding ?? rows.top, on: glides(to: now)))
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("panel")).minY } action: { if !glides(to: now) { rows.top = $0 } }
+                    // Outside the glide: scrolling to it in the middle of one would stop short by however far is left.
                     Color.clear.frame(height: 2).id(Self.end)
                 }
-                .padding(.horizontal, 12)
-                .modifier(Glide(top: gliding ?? rows.top, on: glides(to: now)))
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("panel")).minY } action: { if !glides(to: now) { rows.top = $0 } }
             }
             .defaultScrollAnchor(.bottom)
             // Rows only ever add at the end, so a fixed top anchor keeps what you're reading still; at the newest

@@ -52,7 +52,7 @@ struct Pending: Identifiable {
     private(set) var chats: [Chat]
     /// The last messages of chats opened in the panel. Only the open one is kept up to date; switching back to
     /// another shows what it had while that reloads.
-    private(set) var threads: [Int64: [Message]] = [:]
+    var threads: [Int64: [Message]] = [:]
     private(set) var needsAccess = false
     /// Why chat.db could not be read when it is readable, shown in the panel instead of failing silently.
     private(set) var readError: String?
@@ -72,7 +72,7 @@ struct Pending: Identifiable {
     private(set) var unsent: Set<String> = []
     /// The new message being written, which the panel shows in place of the chat list.
     var newChat: NewChat?
-    let activity = Activity()
+    let activity: Activity
     /// Edits on their way to Messages, by message guid.
     private(set) var savingEdits: [String: String] = [:]
     private(set) var drafts: [Int64: [URL]] = [:]
@@ -157,7 +157,8 @@ struct Pending: Identifiable {
     private var mutedKeys: Set<String> = []
     private var mutedOverride: [String: Bool] = [:]
 
-    init(chats: [Chat] = [], menuBar: MenuBarSettings = .load()) {
+    init(chats: [Chat] = [], menuBar: MenuBarSettings = .load(), activity: Activity = Activity()) {
+        self.activity = activity
         self.chats = chats
         self.menuBar = menuBar
     }
