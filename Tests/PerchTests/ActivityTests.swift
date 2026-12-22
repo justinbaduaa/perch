@@ -7,21 +7,37 @@ private let team = Chat(id: 2, guid: "any;+;team", identifier: "team", groupName
 
 @Test func typingStartsOnceAndAlwaysStops() async {
     var calls: [String] = []
-    let activity = Activity(canWatch: { true }, watch: { chat, _ in calls.append("watch \(chat ?? "nothing")") },
+    let activity = Activity(settling: .zero, canWatch: { true }, watch: { chat, _ in calls.append("watch \(chat ?? "nothing")") },
                             type: { on, chat in calls.append("\(on ? "start" : "stop") \(chat)") }, notify: { _ in })
     activity.follow(theo)
     activity.typed("h", in: theo)
     activity.typed("hi", in: theo)
+    await activity.settle()
     activity.typed("", in: theo)  // sent, or cleared
     activity.typed("again", in: theo)
+    await activity.settle()
     activity.follow(nil)  // the panel closed mid-word
     await activity.settle()
     #expect(calls == ["watch any;-;Theo", "start any;-;Theo", "stop any;-;Theo", "start any;-;Theo", "stop any;-;Theo", "watch nothing"])
 }
 
+@Test func flickingThroughChatsAsksMessagesForTheLastOnly() async {
+    var calls: [String] = []
+    let activity = Activity(settling: .milliseconds(20), canWatch: { true }, watch: { chat, _ in calls.append("watch \(chat ?? "nothing")") },
+                            type: { on, chat in calls.append("\(on ? "start" : "stop") \(chat)") }, notify: { _ in })
+    let ana = Chat(id: 3, guid: "any;-;Ana", identifier: "Ana", groupName: nil, handles: ["Ana"])
+    for _ in 0..<5 {
+        activity.follow(theo)
+        activity.typed("h", in: theo)
+        activity.follow(ana)
+    }
+    await activity.settle()
+    #expect(calls == ["watch any;-;Ana"])
+}
+
 @Test func activityLeavesMessagesAloneWithoutAWindowOrInGroups() async {
     var calls = 0, window = false
-    let activity = Activity(canWatch: { window }, watch: { _, _ in calls += 1 }, type: { _, _ in calls += 1 }, notify: { _ in calls += 1 })
+    let activity = Activity(settling: .zero, canWatch: { window }, watch: { _, _ in calls += 1 }, type: { _, _ in calls += 1 }, notify: { _ in calls += 1 })
     activity.follow(theo)
     activity.typed("hi", in: theo)
     window = true
@@ -29,23 +45,40 @@ private let team = Chat(id: 2, guid: "any;+;team", identifier: "team", groupName
     activity.typed("hi", in: team)
     await activity.settle()
     #expect(calls == 0)
+    window = false
+    activity.follow(theo)
+    window = true
+    activity.follow(theo)  // the window opened after the panel did
+    await activity.settle()
+    #expect(calls == 1)
 }
 
 @Test func theirActivityEndsWithTheirChat() async {
     var report: (@MainActor (Bool, Activity.Silenced?) -> Void)?
     var notified: [String] = []
-    let activity = Activity(canWatch: { true }, watch: { _, changed in report = report ?? changed }, type: { _, _ in }, notify: { notified.append($0) })
+    let activity = Activity(settling: .zero, canWatch: { true }, watch: { _, changed in report = report ?? changed }, type: { _, _ in }, notify: { notified.append($0) })
     activity.follow(theo)
     await activity.settle()
     report?(true, .canNotify)
     #expect(activity.typing && activity.silenced == .canNotify)
-    #expect(await activity.notifyAnyway())
+    #expect(await activity.notifyAnyway(theo, about: nil))
     #expect(notified == ["any;-;Theo"] && activity.silenced == .silenced)
-    #expect(await !activity.notifyAnyway())  // once each time Messages offers it
     activity.follow(nil)
     #expect(!activity.typing && activity.silenced == nil)
     report?(true, nil)  // a late word about a chat that's closed
     #expect(!activity.typing)
+}
+
+@Test func notifyAnywayNeedsNoMessagesWindow() async {
+    let activity = Activity(settling: .zero, canWatch: { false }, watch: { _, _ in }, type: { _, _ in }, notify: { _ in })
+    var last = Message(id: 1, guid: "A", date: .now, fromMe: true, sender: nil, text: "hi")
+    last.receipt = .delivered
+    #expect(activity.silenced(after: last) == nil)
+    last.receipt = .quiet
+    #expect(activity.silenced(after: last) == .canNotify)
+    #expect(activity.silenced(after: last, now: .now + 2 * 60 * 60) == nil)  // they may be back by now
+    #expect(await activity.notifyAnyway(theo, about: last))
+    #expect(activity.silenced(after: last) == nil)  // not offered twice while chat.db catches up
 }
 
 @Test func recipientsComeFromContactsOrWhatWasTyped() async {

@@ -78,3 +78,10 @@ private let chats = (1...12).map { i in
     #expect(store.searchSelection == chats[0].id)
     #expect(store.barChats.map(\.id) == [2, 3, 4, 5, 6])
 }
+
+@Test func messageBoxCountsLinesAsTheFieldWraps() {
+    #expect(MessageBoxLayout.lines("", width: 100) == 1)
+    #expect(MessageBoxLayout.lines("hi", width: 100) == 1)
+    #expect(MessageBoxLayout.lines("hi\n", width: 100) == 2)
+    #expect(MessageBoxLayout.lines("cause like it should work in theory", width: 160) == 2)
+}

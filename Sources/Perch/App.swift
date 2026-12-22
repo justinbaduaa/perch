@@ -212,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let window = setup?.frame else { return .zero }
                 let bar = strip.rect, middle = window.maxY - OnboardingView.sceneHeight / 2
                 return .radians(atan2(bar.midX - window.midX, bar.midY - middle))
-            }, done: { [unowned self] in setup?.close() }, page: page))
+            }, crowdedOut: { [unowned self] in strip.crowdedOut }, done: { [unowned self] in setup?.close() }, page: page))
             for button in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] { window.standardWindowButton(button)?.isHidden = true }
             setup = window
             onboarding = true

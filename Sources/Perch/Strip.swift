@@ -9,7 +9,7 @@ final class AvatarStrip {
     static let corner: CGFloat = 8  // squircle: closer to a circle than a square
     static let pad: CGFloat = 4  // capsule around the spread avatars
 
-    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let item: NSStatusItem
     /// Clicks on the spread strip, which sits over the item and its neighbours. Read the click from `NSApp.currentEvent`.
     var onClick: () -> Void {
         get { lifted.onClick }
@@ -31,7 +31,17 @@ final class AvatarStrip {
     /// Counts draws, so only the latest one's observation redraws.
     private var draws = 0
 
-    init(store: Store) { self.store = store }
+    init(store: Store) {
+        self.store = store
+        // macOS puts a new item left of all the others, where a full menu bar hides it. Before the first launch, this
+        // asks for a place near the clock. After that macOS keeps wherever it's dragged.
+        let defaults = UserDefaults.standard, place = "NSStatusItem Preferred Position Item-0"
+        if ["setUp", "onboarding", "offeredExtras", place].allSatisfy({ defaults.object(forKey: $0) == nil }) { defaults.set(200, forKey: place) }
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    }
+
+    /// Whether macOS has no room to show the item, or has it behind the menu bar's ».
+    var crowdedOut: Bool { item.button?.window?.occlusionState.contains(.visible) == false }
 
     var bar: [Chat] { store.barChats }
     var moreSlot: Int? { store.chats.count > bar.count ? bar.count : nil }

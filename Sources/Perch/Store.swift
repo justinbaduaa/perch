@@ -60,11 +60,14 @@ struct Pending: Identifiable {
     private(set) var sendErrors: [Chat.ID: String] = [:]
     /// Keep the composer intact when the shortcut takes us back to Search.
     var textDrafts: [Chat.ID: String] = [:]
-    var replyTargets: [Chat.ID: Message] = [:]
+    /// The thread open over each chat, by `Message.thread`. What's sent then goes in it.
+    var openThread: [Chat.ID: String] = [:]
     /// The message being edited in each chat's box, with the draft it took the place of.
     private(set) var editing: [Chat.ID: (message: Message, draft: String?)] = [:]
     /// Messages being taken back, by guid.
     private(set) var unsending: Set<String> = []
+    /// The ones Messages has taken back, while they burst.
+    private(set) var unsent: Set<String> = []
     /// The new message being written, which the panel shows in place of the chat list.
     var newChat: NewChat?
     let activity = Activity()
@@ -92,6 +95,7 @@ struct Pending: Identifiable {
     var panelChat: Chat? {
         didSet {
             if panelChat != nil { clearSearch() }
+            openThread = [:]
             markSeen(panelChat)
             activity.follow(panelShown ? panelChat : nil)
             Task { await poll() }  // loads its thread now rather than at the next tick
@@ -297,7 +301,7 @@ struct Pending: Identifiable {
     /// Show the bubble immediately, then wait for earlier sends before handing it to Messages.
     @discardableResult
     func send(_ text: String = "", file: URL? = nil, to chat: Chat, replyingTo original: Message? = nil) async -> Bool {
-        let p = Pending(id: nextPendingID, chatID: chat.id, text: text, file: file, replyTo: original?.guid)
+        let p = Pending(id: nextPendingID, chatID: chat.id, text: text, file: file, replyTo: original?.thread)
         nextPendingID -= 1
         pending.append(p)  // not animated: a scroll asked for while the thread's height animates is dropped, so the send stayed under the message box (its bubble pops in by itself)
         let before = lastSend
@@ -363,7 +367,6 @@ struct Pending: Identifiable {
         }
         stopEditing(in: chat)
         sendErrors[chat.id] = nil
-        replyTargets[chat.id] = nil
         editing[chat.id] = (message, textDrafts[chat.id])
         textDrafts[chat.id] = message.text
     }
@@ -444,7 +447,12 @@ struct Pending: Identifiable {
             for wait in [Duration.zero] + waits {
                 if wait > .zero { try? await Task.sleep(for: wait) }
                 if (try? await db?.isUnsent(message)) == true {
-                    withAnimation(.smooth(duration: 0.2)) { threads[chat.id]?.removeAll { $0.guid == message.guid } }
+                    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        unsent.insert(message.guid)
+                        try? await Task.sleep(for: .seconds(Collapse.end + 0.05))  // its row has closed up by then
+                    }
+                    threads[chat.id]?.removeAll { $0.guid == message.guid }
+                    unsent.remove(message.guid)
                     return
                 }
             }
@@ -578,7 +586,11 @@ struct Pending: Identifiable {
             refreshMuted()  // Hide Alerts lives in Messages' settings, which chat.db doesn't mark
             if let id = panelChat?.id, loadedAt[id] != mark {
                 let from = threadStart?.chat == id ? threadStart?.message : nil
-                let thread = try await db.messages(chat: id, from: from)
+                var thread = try await db.messages(chat: id, from: from)
+                // Messages has emptied these, but they're still to burst.
+                for held in threads[id] ?? [] where unsending.contains(held.guid) && !thread.contains(where: { $0.guid == held.guid }) {
+                    thread.insert(held, at: thread.firstIndex { $0.date > held.date } ?? thread.endIndex)
+                }
                 if from == nil, let oldest = thread.first { threadStart = (id, oldest.id) }
                 loadedAt[id] = mark
                 if threads[id] != thread { threads[id] = thread }
@@ -587,7 +599,10 @@ struct Pending: Identifiable {
                 }
                 reactions.reconcile(thread)
             }
-            if panelShown { markSeen(panelChat) }  // arrived while open, so read
+            if panelShown {
+                markSeen(panelChat)  // arrived while open, so read
+                activity.follow(panelChat)
+            }
         } catch {
             (db, lastMark, loadedAt) = (nil, nil, [:])  // the next connection counts marks afresh
             needsAccess = !MessagesDB.readable

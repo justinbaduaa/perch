@@ -110,7 +110,13 @@ nonisolated enum HiddenMessages {
 
     static func notifyAnyway(chat: String) async throws {
         guard let api = try ready(to: "notify them") else { return }
-        try await api.notifyAnyway(threadID: chat)
+        // The button can take a moment to show after Messages opens the chat. It's only pressed once: a miss throws.
+        for attempt in 1...4 {
+            do { return try await api.notifyAnyway(threadID: chat) } catch {
+                guard attempt < 4, String(describing: error) == "notifyAnywayButton not found" else { throw error }
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        }
     }
 
     /// Sends text or a file into the thread of the message `original`.

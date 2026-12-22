@@ -141,22 +141,16 @@ struct NewChatView: View {
     private var box: some View {
         let ready = !draft.to.isEmpty && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 10) {
-            TextField("Message", text: Binding { draft.text } set: { store.newChat?.text = $0 }, axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(1...5)
-                .focused(focus, equals: .newMessage)
-                .onSubmit { if ready { store.sendNewChat() } }
-            if let error = draft.error { Text(error).font(.caption).foregroundStyle(.secondary) }
-            HStack {
-                if draft.sending { Text("Starting the chat in Messages…").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Button("Send ↵") { store.sendNewChat() }
-                    .buttonStyle(.plain).font(.callout.weight(.semibold))
-                    .padding(.horizontal, 12).padding(.vertical, 5).background(.quaternary, in: .capsule)
-                    .disabled(!ready)
+            if let error = draft.error { Text(error).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8) }
+            if draft.sending { Text("Starting the chat in Messages…").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8) }
+            MessageBoxLayout(text: draft.text) {
+                TextField("Message", text: Binding { draft.text } set: { store.newChat?.text = $0 }, axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(MessageBoxLayout.most)
+                    .focused(focus, equals: .newMessage)
+                    .onSubmit { if ready { store.sendNewChat() } }
+                ArrowButton(label: "Send") { store.sendNewChat() }.disabled(!ready || draft.sending)
             }
         }
-        .padding(12)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18, style: .continuous))
-        .padding(10)
+        .messageBox()
     }
 }

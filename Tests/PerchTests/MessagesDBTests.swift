@@ -37,7 +37,8 @@ import Testing
           associated_message_guid TEXT, associated_message_emoji TEXT, is_read INTEGER DEFAULT 0,
           thread_originator_guid TEXT, balloon_bundle_id TEXT, payload_data BLOB, is_sent INTEGER DEFAULT 0,
           is_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0, error INTEGER DEFAULT 0,
-          date_edited INTEGER DEFAULT 0, service TEXT DEFAULT 'iMessage', message_summary_info BLOB);
+          date_edited INTEGER DEFAULT 0, service TEXT DEFAULT 'iMessage', message_summary_info BLOB,
+          was_delivered_quietly INTEGER DEFAULT 0, did_notify_recipient INTEGER DEFAULT 0);
         CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER);
         CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT, mime_type TEXT, guid TEXT);
         CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -88,6 +89,16 @@ import Testing
     #expect(rows[2].attachments.map(\.url.path) == [photo.path])
     #expect(rows.map(\.replyTo) == [nil, nil, "A"])
     #expect(rows.map(\.receipt) == [nil, .read(Date(timeIntervalSinceReferenceDate: 9)), nil])  // only mine have one
+    // Silenced notifications: quiet until they've been notified.
+    func deliverQuietly(notified: Int) throws {
+        #expect(sqlite3_open(path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, "UPDATE message SET date_read = 0, was_delivered_quietly = 1, did_notify_recipient = \(notified) WHERE ROWID = 2", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+    }
+    try deliverQuietly(notified: 0)
+    #expect(try await messages.messages(chat: 1)[1].receipt == .quiet)
+    try deliverQuietly(notified: 1)
+    #expect(try await messages.messages(chat: 1)[1].receipt == .delivered)
     // From a message on, the thread starts there, so later loads add to the end instead of sliding.
     #expect(try await messages.messages(chat: 1, from: 2).map(\.text) == ["from attributedBody", ""])
 
@@ -295,7 +306,8 @@ private func withThread(_ rows: [(id: Int, text: String?, attributed: String?, d
           is_from_me INTEGER DEFAULT 1, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
           associated_message_guid TEXT, associated_message_emoji TEXT, thread_originator_guid TEXT, balloon_bundle_id TEXT,
           payload_data BLOB, is_sent INTEGER DEFAULT 1, is_delivered INTEGER DEFAULT 1, date_read INTEGER DEFAULT 0,
-          error INTEGER DEFAULT 0, date_edited INTEGER, service TEXT, message_summary_info BLOB);
+          error INTEGER DEFAULT 0, date_edited INTEGER, service TEXT, message_summary_info BLOB,
+          was_delivered_quietly INTEGER DEFAULT 0, did_notify_recipient INTEGER DEFAULT 0);
         CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER);
         CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT, mime_type TEXT, guid TEXT);
         CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);

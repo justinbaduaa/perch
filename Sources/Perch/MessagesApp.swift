@@ -8,13 +8,13 @@ enum MessagesApp {
             .first(where: \.isHidden)
     }
 
-    /// Whether a Messages window is on screen, on this Space.
+    /// Whether Messages has a window open, even behind other windows or on another Space. Needs Accessibility.
     static var hasWindow: Bool {
         guard !MessagesDB.isFixture, let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first,
-              !app.isHidden,
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
-        else { return false }
-        return windows.contains { $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier && $0[kCGWindowLayer as String] as? Int == 0 }
+              !app.isHidden else { return false }
+        // A window on another Space is missing from AXWindows, but it's still the main one.
+        var window: CFTypeRef?
+        return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXMainWindowAttribute as CFString, &window) == .success
     }
 
     static func showIfHidden() async {

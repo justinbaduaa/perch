@@ -1,8 +1,8 @@
-import AppKit
+import SwiftUI
 
 /// What Messages shows at the end of a one-to-one thread, typing dots and silenced notifications, and my own typing.
-/// Messages keeps none of it in chat.db, so Beeper reads it off Messages' window and types a space there for mine. That
-/// needs the window on screen: without one this stays quiet rather than open it.
+/// Messages keeps none of it in chat.db, so Beeper reads it off Messages' window and types a space there for mine. The
+/// window can be covered or on another Space. If it's closed, this stays quiet rather than open it.
 @Observable final class Activity {
     enum Silenced { case silenced, canNotify }
 
@@ -10,41 +10,56 @@ import AppKit
     private(set) var silenced: Silenced?
     /// Whether Notify Anyway is on its way.
     private(set) var notifying = false
+    /// The last message Notify Anyway went out for, until chat.db has it.
+    private(set) var notified: String?
     @ObservationIgnored private var watched: String?
+    /// Counts chats followed, so only the latest reaches Messages.
+    @ObservationIgnored private var follows = 0
     @ObservationIgnored private var mine: String?
+    /// The chat Messages is showing me typing in.
+    @ObservationIgnored private var shown: String?
     @ObservationIgnored private var pause: Task<Void, Never>?
     /// Each call to Messages waits for the one before, so a stop can't overtake its start.
     @ObservationIgnored private var last: Task<Void, Never>?
+    /// How long a chat stays open before Messages is asked to open it too.
+    private let settling: Duration
     private let canWatch: () -> Bool
     private let watch: (String?, @escaping @MainActor (Bool, Silenced?) -> Void) async throws -> Void
     private let type: (Bool, String) async throws -> Void
     private let notify: (String) async throws -> Void
 
-    init(canWatch: @escaping () -> Bool = { AXIsProcessTrusted() && MessagesApp.hasWindow },
+    init(settling: Duration = .milliseconds(500), canWatch: @escaping () -> Bool = { AXIsProcessTrusted() && MessagesApp.hasWindow },
          watch: @escaping (String?, @escaping @MainActor (Bool, Silenced?) -> Void) async throws -> Void = HiddenMessages.watch,
          type: @escaping (Bool, String) async throws -> Void = HiddenMessages.type,
          notify: @escaping (String) async throws -> Void = HiddenMessages.notifyAnyway) {
+        self.settling = settling
         self.canWatch = canWatch
         self.watch = watch
         self.type = type
         self.notify = notify
     }
 
-    /// Follows `chat`, the one in the panel, or nothing.
+    /// Follows `chat`, the one in the panel, or nothing. Asked again as the panel stays open, in case Messages' window
+    /// opens later.
     func follow(_ chat: Chat?) {
-        let guid = chat.flatMap { $0.isGroup ? nil : $0.guid }
+        var guid = chat.flatMap { $0.isGroup ? nil : $0.guid }
+        guard guid != watched else { return }
+        if guid != nil, !canWatch() { guid = nil }
         guard guid != watched else { return }
         stopTyping()
         (typing, silenced, notifying) = (false, nil, false)
-        if guid == nil || canWatch() {
-            guard guid != nil || watched != nil else { return }
-            watched = guid
-            run { [self] in
-                try await watch(guid) { [weak self] typing, silenced in
-                    guard let self, watched == guid, guid != nil else { return }
-                    self.typing = typing
-                    self.silenced = silenced
-                }
+        watched = guid
+        follows += 1
+        let follow = follows
+        run { [self] in
+            // Flicking through chats would otherwise have Messages open every one of them, long after the last.
+            guard follow == follows else { return }
+            if guid != nil { try await Task.sleep(for: settling) }
+            guard follow == follows else { return }
+            try await watch(guid) { [weak self] typing, silenced in
+                guard let self, watched == guid, guid != nil else { return }
+                self.typing = typing
+                self.silenced = silenced
             }
         }
     }
@@ -52,7 +67,7 @@ import AppKit
     /// The message box changed. Theirs shows me typing until I send, clear the box or stop for five seconds.
     func typed(_ text: String, in chat: Chat) {
         guard !text.isEmpty else { return stopTyping() }
-        guard watched == chat.guid, canWatch() else { return }
+        guard watched == chat.guid, mine != nil || canWatch() else { return }  // asks Messages, so not on every key
         pause?.cancel()
         pause = Task { [weak self] in
             guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
@@ -60,22 +75,40 @@ import AppKit
         }
         guard mine == nil else { return }
         mine = chat.guid
-        run { [self] in try await type(true, chat.guid) }
+        run { [self] in
+            guard mine == chat.guid else { return }
+            shown = chat.guid
+            try await type(true, chat.guid)
+        }
     }
 
     func stopTyping() {
         pause?.cancel()
         guard let guid = mine else { return }
         mine = nil
-        run { [self] in try await type(false, guid) }
+        run { [self] in
+            guard shown == guid else { return }
+            shown = nil
+            try await type(false, guid)
+        }
     }
 
-    func notifyAnyway() async -> Bool {
-        guard let watched, silenced == .canNotify, !notifying else { return false }
+    /// What to show under `last`, the thread's newest message. Messages' window says it best, but it can't be read while
+    /// it's closed or in use, so chat.db's word on a recent message will do.
+    func silenced(after last: Message?, now: Date = .now) -> Silenced? {
+        guard let last, last.receipt == .quiet, last.guid != notified, now.timeIntervalSince(last.date) < 60 * 60 else { return silenced }
+        return .canNotify
+    }
+
+    func notifyAnyway(_ chat: Chat, about message: Message?) async -> Bool {
+        guard !notifying else { return false }
         notifying = true
         defer { notifying = false }
-        do { try await notify(watched) } catch { return false }
-        silenced = .silenced
+        do { try await notify(chat.guid) } catch { return false }
+        withAnimation(.smooth(duration: 0.3)) {
+            if watched == chat.guid { silenced = .silenced }
+            notified = message?.guid
+        }
         return true
     }
 

@@ -44,6 +44,8 @@ nonisolated struct LinkPreview: Hashable {
 /// How far a message of mine has got, as Messages writes under the last one.
 nonisolated enum Receipt: Equatable {
     case sending, sent, delivered, read(Date), failed
+    /// Delivered while their notifications were silenced, and they haven't been notified since.
+    case quiet
 }
 
 nonisolated struct Message: Identifiable, Equatable {
@@ -68,6 +70,9 @@ nonisolated struct Message: Identifiable, Equatable {
 
     /// An iMessage, so Messages can take it back.
     var takesUndo = false
+
+    /// The guid of the message its thread starts with, which is itself until someone replies.
+    var thread: String { replyTo ?? guid }
 
     /// Messages allows Undo Send for two minutes.
     func canUndo(at now: Date = .now) -> Bool { fromMe && takesUndo && receipt != .failed && now.timeIntervalSince(date) < 2 * 60 }
@@ -180,7 +185,8 @@ actor MessagesDB {
             SELECT m.ROWID, m.guid, m.date, m.is_from_me, h.id, m.text, m.attributedBody,
                    m.associated_message_type, m.associated_message_guid, m.associated_message_emoji,
                    m.thread_originator_guid, m.balloon_bundle_id, m.payload_data,
-                   m.is_sent, m.is_delivered, m.date_read, m.error, m.date_edited, m.service, m.message_summary_info
+                   m.is_sent, m.is_delivered, m.date_read, m.error, m.date_edited, m.service, m.message_summary_info,
+                   m.was_delivered_quietly, m.did_notify_recipient
             FROM chat_message_join cmj
             JOIN message m ON m.ROWID = cmj.message_id
             LEFT JOIN handle h ON h.ROWID = m.handle_id
@@ -202,6 +208,7 @@ actor MessagesDB {
                 message.edited = edited && !text.isEmpty
                 if fromMe {
                     message.receipt = r.receipt(at: 13)
+                    if message.receipt == .delivered, r.int(20) != 0, r.int(21) == 0 { message.receipt = .quiet }
                     message.takesUndo = r.text(18) == "iMessage"
                     message.takesEdits = message.takesUndo && r.text(11) == nil && !text.isEmpty && editCount(r.data(19)) < 5
                 }

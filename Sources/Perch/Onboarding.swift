@@ -48,11 +48,12 @@ struct OnboardingView: View {
     let store: Store
     /// The direction of the menu bar avatars from the middle of the scene, clockwise from straight up.
     let aim: () -> Angle
+    let crowdedOut: () -> Bool
     let done: () -> Void
     @State var page: OnboardingPage
 
     var body: some View {
-        OnboardingPageView(page: page, state: permissions.state, waiting: permissions.waiting, store: store, aim: aim,
+        OnboardingPageView(page: page, state: permissions.state, waiting: permissions.waiting, store: store, aim: aim, crowdedOut: crowdedOut,
                            request: { access in
                                Task {
                                    await permissions.request(access)
@@ -77,11 +78,14 @@ struct OnboardingPageView: View {
     let waiting: Access?
     let store: Store
     let aim: () -> Angle
+    /// Whether Perch's faces are hidden for want of room in the menu bar.
+    let crowdedOut: () -> Bool
     let request: (Access) -> Void
     /// Moves to a page, or finishes.
     let go: (OnboardingPage?) -> Void
     /// Whether they've opened Perch on this page.
     @State private var tried = false
+    @State private var hidden = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let keys = KeyboardShortcuts.Name.openChats.shortcut?.description
@@ -95,17 +99,35 @@ struct OnboardingPageView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack {
-                switch page {
-                case .access:
-                    asks("Connect \(perchName) to Messages", "\(perchName) needs both to read and send your messages.", [.fullDisk, .messages])
-                case .extras:
-                    asks("Turn on faces and reactions", "Without these, you’ll see phone numbers and can’t react.", [.contacts, .accessibility])
-                default: scene
+            ZStack(alignment: .top) {
+                // The sky holds still while the scenes on it change: the old one softens away, then the next slides up
+                // from under its bottom edge.
+                ZStack {
+                    if hasSky {
+                        Sky().transition(.opacity.animation(.smooth(duration: 0.4)))
+                        scene.modifier(Rise(from: OnboardingView.sceneHeight, after: 0)).id(page)
+                            .transition(reduceMotion ? .opacity : .asymmetric(insertion: .identity, removal: leaves))
+                    }
                 }
+                .frame(width: OnboardingView.size.width, height: OnboardingView.sceneHeight).clipped()
+                .accessibilityHidden(true)
+                ZStack {
+                    if hasSky {
+                        Words(title: title, detail: detail).id(page).transition(reduceMotion ? .opacity : .asymmetric(insertion: .identity, removal: leaves))
+                    }
+                }
+                .frame(width: OnboardingView.size.width, height: 130, alignment: .top)
+                .mask { LinearGradient(stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+                .padding(.top, OnboardingView.sceneHeight)
+                Group {
+                    if page == .access {
+                        asks("Connect \(perchName) to Messages", "\(perchName) needs both to read and send your messages.", [.fullDisk, .messages])
+                    } else if page == .extras {
+                        asks("Turn on faces and reactions", "Without these, you’ll see phone numbers and can’t react.", [.contacts, .accessibility])
+                    }
+                }
+                .transition(.asymmetric(insertion: .opacity.animation(.smooth(duration: 0.3).delay(0.2)), removal: .opacity.animation(.smooth(duration: 0.2))))
             }
-            .id(page)
-            .transition(reduceMotion ? .opacity : AnyTransition(.blurReplace))
             Spacer(minLength: 0)
             footer
         }
@@ -113,6 +135,14 @@ struct OnboardingPageView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .contentShape(.rect)
         .onTapGesture { store.hidePanel() }  // a click in Perch's own window doesn't close the panel by itself
+        .task(id: page) {
+            // Watched while they're asked to use the faces, so the page changes the moment they show.
+            hidden = crowdedOut()
+            while page == .click || page == .drop, (try? await Task.sleep(for: .milliseconds(400))) != nil {
+                let now = crowdedOut()
+                if now != hidden { withAnimation(.smooth(duration: 0.25)) { hidden = now } }
+            }
+        }
         .onChange(of: page) {
             tried = false
             store.unstage(OnboardingPage.photo)
@@ -129,32 +159,62 @@ struct OnboardingPageView: View {
 
     // MARK: Scenes
 
+    private var hasSky: Bool { page != .access && page != .extras }
+    /// How long the old scene has to go before the next one comes.
+    static let pause = 0.28
+    private var leaves: AnyTransition { AnyTransition(SoftenAway()).animation(.smooth(duration: 0.3)) }
+
+    private struct SoftenAway: Transition {
+        func body(content: Content, phase: TransitionPhase) -> some View {
+            content.scaleEffect(phase.isIdentity ? 1 : 0.94).blur(radius: phase.isIdentity ? 0 : 10).opacity(phase.isIdentity ? 1 : 0)
+        }
+    }
+
     private var scene: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Sky()
-                switch page {
-                case .click: ArrowScene(aim: aim, done: tried)
-                case .drop: DropScene(aim: aim, done: tried, followDrag: store.followDrag, showDemo: store.showDragDemo)
-                case .shortcut: KeyboardScene(keys: keys ?? "")
-                case .ready: WireScene()
-                default: MenuBarScene()
-                }
+        ZStack {
+            switch page {
+            case .click: ArrowScene(aim: aim, done: tried)
+            case .drop: DropScene(aim: aim, done: tried, followDrag: store.followDrag, showDemo: store.showDragDemo)
+            case .shortcut: KeyboardScene(keys: keys ?? "")
+            case .ready: WireScene()
+            default: MenuBarScene()
             }
-            .frame(height: OnboardingView.sceneHeight).clipped()
-            .accessibilityHidden(true)
+        }
+        .frame(width: OnboardingView.size.width, height: OnboardingView.sceneHeight)
+    }
+
+    /// The title and its line, which follow the scene up one after the other.
+    private struct Words: View {
+        let title: Text, detail: String
+
+        var body: some View {
             VStack(spacing: 7) {
                 title.font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text(detail).font(.system(size: 13))
+                    .modifier(Rise(from: 100, after: 0.08))
+                Text(detail).font(.system(size: 13)).modifier(Rise(from: 100, after: 0.13))
             }
             .multilineTextAlignment(.center)
             .padding(.horizontal, 40).padding(.top, 34)
         }
     }
 
+    /// Slides up into place once the old page has gone.
+    private struct Rise: ViewModifier {
+        let from: CGFloat, after: Double
+        @State private var shown = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        func body(content: Content) -> some View {
+            content.offset(y: shown || reduceMotion ? 0 : from)
+                .animation(.smooth(duration: 0.6).delay(OnboardingPageView.pause + after), value: shown)
+                .onAppear { shown = true }
+        }
+    }
+
     private var title: Text {
         switch page {
         case .click where tried: Text(store.panelChat == nil ? "These are your chats" : "That’s your conversation")
+        case .click where hidden, .drop where hidden && !tried: Text("\(perchName) is hidden in your menu bar")
         case .click: Text(store.barChats.isEmpty ? "Click the \(perchName) icon in the menu bar" : "Click a face in the menu bar")
         case .drop: Text(tried ? "Ready to send" : "Drag this photo onto a face")
         case .shortcut where tried: Text("Type a name to find a chat")
@@ -166,8 +226,14 @@ struct OnboardingPageView: View {
 
     private var detail: String {
         switch page {
+        case .click where hidden && !tried, .drop where hidden && !tried:
+            if #available(macOS 27, *) {
+                "Click » up there to find the faces. Then hold ⌘ and drag them to the right of it, so they stay in view."
+            } else {
+                "There’s no room for it. Quit an app that has an icon up there."
+            }
         case .click: tried ? "Click anywhere else to close it." : store.barChats.isEmpty ? "It opens your chats." : "It opens your messages with that person."
-        case .drop: tried ? "Nothing goes out until you click Send. Click anywhere else to close." : "Pull it up to your menu bar. Any file works."
+        case .drop: tried ? "Nothing goes out until you send it. Click anywhere else to close." : "Pull it up to your menu bar. Any file works."
         case .shortcut: tried ? "Press \(keys ?? "") again to close the list." : "It works from any app."
         case .ready: "Right-click a face to pin it, hide it or change settings."
         default: "iMessage in your menu bar. Click a face to read and reply."
@@ -305,7 +371,10 @@ private struct MenuBarScene: View {
             .font(.system(size: 15)).foregroundStyle(.white)
             .padding(.trailing, 26)
             .frame(width: OnboardingView.size.width, height: 46)
-            .background(.black.opacity(scheme == .dark ? 0.28 : 0.12))
+            .background {
+                // Past the edges, so they don't show as the scene softens away.
+                Color.black.opacity(scheme == .dark ? 0.28 : 0.12).padding(.horizontal, -40).padding(.top, -40)
+            }
 
             ForEach(0..<5) { i in
                 Face(index: i, size: Self.face)
@@ -420,7 +489,9 @@ struct DropScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var active
     /// Shows the demo only while this window is in front and they haven't reached for the photo.
-    private var demo: Bool { active && !hovering && !moving && !done && !reduceMotion }
+    private var demo: Bool { settled && active && !hovering && !moving && !done && !reduceMotion }
+    /// The photo has slid into place.
+    @State private var settled = false
     private static let picture = NSImage(contentsOf: OnboardingPage.photo)
 
     var body: some View {
@@ -445,6 +516,7 @@ struct DropScene: View {
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
         }
+        .task { settled = (try? await Task.sleep(for: .seconds(0.95))) != nil }
         .onChange(of: demo, initial: true) { showDemo(demo) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMoveNotification)) { _ in showDemo(demo) }
         .onDisappear { showDemo(false) }
@@ -491,7 +563,7 @@ private struct KeyboardScene: View {
         .shadow(color: .black.opacity(0.3), radius: 20, y: 12)
         .task {
             for i in 1...parts.count {
-                if !reduceMotion { guard (try? await Task.sleep(for: .milliseconds(i == 1 ? 450 : 160))) != nil else { return } }
+                if !reduceMotion { guard (try? await Task.sleep(for: .milliseconds(i == 1 ? 850 : 160))) != nil else { return } }
                 withAnimation(.smooth(duration: 0.16)) { lit = i }
             }
         }
@@ -515,7 +587,7 @@ private struct WireScene: View {
     var body: some View {
         Perched(time: time).task {
             guard !reduceMotion else { return time = Perched.end }
-            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+            guard (try? await Task.sleep(for: .milliseconds(800))) != nil else { return }  // the wire has slid in
             withAnimation(.linear(duration: Perched.end)) { time = Perched.end }
         }
     }
@@ -550,8 +622,12 @@ private struct Perched: View, Animatable {
 
         nonisolated func path(in rect: CGRect) -> Path {
             Path { p in
-                p.move(to: CGPoint(x: 0, y: rect.minY))
+                // Runs on past both edges, so its ends don't show as the scene softens away.
+                let past: CGFloat = 40, rise = sag * 4 / rect.width * past
+                p.move(to: CGPoint(x: -past, y: rect.minY - rise))
+                p.addLine(to: CGPoint(x: 0, y: rect.minY))
                 p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: rect.midX, y: rect.minY + sag * 2))
+                p.addLine(to: CGPoint(x: rect.maxX + past, y: rect.minY - rise))
             }
         }
     }
@@ -569,6 +645,7 @@ private struct Perched: View, Animatable {
             }
             sitting(size: 96, margin: 9) { Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96) }
                 .offset(x: width / 2 - 48, y: y(0.5) - 96 - Self.drop(time))
+                .opacity(time > 0 ? 1 : 0)  // out of sight while the wire slides in
         }
         .frame(width: width, height: OnboardingView.sceneHeight, alignment: .topLeading)
     }
