@@ -71,8 +71,12 @@ GitHub then builds Perch, runs the tests and publishes Perch.dmg and Perch.zip a
 - If you hid Messages, click Show & Retry to let Perch show it and finish the reaction. If Perch can't identify a reply, use Open in Messages to react there.
 - Four or more photos in one message sit in a stack under their count, as in Messages; click the count to open them out into a grid. Clicking a photo zooms it into Quick Look; the arrow keys step through the chat's media. Drag a photo out to copy the file.
 - Double-click a message to react: ❤️ 👍 👎 😂 ‼️ ❓, then your five most recent emoji (the same row as Messages) and a smiley for any other. Your current one takes it off. Custom emoji go out in the default skin tone. Right-click for the same reactions, Reply, Copy, Share, Show in Finder, Forward to and Remind me. A reminder shows under its message until it fires.
+- Click the pencil in the search field to start a chat. Type a name, number or email, and add more people for a group. If you already have a chat with exactly those people, the message goes there. Otherwise Messages starts it, and Perch opens it once it's in chat.db.
+- Right-click your own iMessage and choose **Undo Send** within two minutes. It goes once Messages confirms it.
+- In a one-to-one chat, Perch shows when they're typing and when their notifications are silenced, with **Notify Anyway** when Messages offers it. They see you typing too. Messages only shows these in its window, so this works while that window is on screen, and opening a chat in Perch selects it there. Perch never opens the window for this, and leaves a draft in Messages alone.
+- Right-click your own message and choose **Edit** to change it, within Messages' limits: 15 minutes after sending, five times, iMessage only. Return saves and Esc cancels. Perch shows "Saving edit…" until Messages records it, and says so if Messages didn't.
 - Swipe their message right or yours left with two fingers, past the arrow, to reply in its thread. The message shows above the text field; × or Esc cancels. Replies show the message they answer above them.
-- Reactions, replies, read state and Hide Alerts go through [Beeper's platform-imessage](https://github.com/beeper/platform-imessage), which controls Messages through Accessibility.
+- Reactions, replies, edits, read state and Hide Alerts go through [Beeper's platform-imessage](https://github.com/beeper/platform-imessage), which controls Messages through Accessibility.
 - Right-click the menu bar item to quit.
 - The expand button, and Open in Messages, open the thread in Messages, group chats included. Reduce Motion skips the grow and spread animations.
 

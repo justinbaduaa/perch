@@ -8,6 +8,8 @@ import ImageIO
         let name: String
         let shortName: String
         let photo: Data?
+        /// The number or email this entry is under, as Contacts has it.
+        var handle = ""
     }
 
     private var entries: [String: Entry] = [:]
@@ -66,6 +68,18 @@ import ImageIO
     func name(_ handle: String) -> String { entries[Self.key(handle)]?.name ?? handle }
     func shortName(_ handle: String) -> String { entries[Self.key(handle)]?.shortName ?? handle }
 
+    /// People to write to whose name, number or email has `text`, names starting with it first.
+    func recipients(matching text: String) -> [Recipient] {
+        let digits = text.filter(\.isNumber)
+        let found = entries.values.filter { person in
+            !person.handle.isEmpty && (person.name.localizedCaseInsensitiveContains(text) || person.handle.localizedCaseInsensitiveContains(text)
+                || digits.count >= 3 && person.handle.filter(\.isNumber).contains(digits))
+        }
+        func starts(_ name: String) -> Bool { name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil }
+        return found.sorted { (starts($0.name) ? 0 : 1, $0.name, $0.handle) < (starts($1.name) ? 0 : 1, $1.name, $1.handle) }
+            .map { Recipient(name: $0.name, handle: $0.handle) }
+    }
+
     func photo(_ handle: String) -> NSImage? { image(Self.key(handle), entries[Self.key(handle)]) }
     var myPhoto: NSImage? { image("me", me) }
 
@@ -112,8 +126,11 @@ import ImageIO
             autoreleasepool {
                 let e = entry(c)
                 guard !e.name.isEmpty else { return }
-                for p in c.phoneNumbers { out[key(p.value.stringValue)] = e }
-                for m in c.emailAddresses { out[key(m.value as String)] = e }
+                for handle in c.phoneNumbers.map(\.value.stringValue) + c.emailAddresses.map({ $0.value as String }) {
+                    var entry = e
+                    entry.handle = handle
+                    out[key(handle)] = entry
+                }
             }
         }
         return (out, (try? store.unifiedMeContactWithKeys(toFetch: keys)).map(entry))

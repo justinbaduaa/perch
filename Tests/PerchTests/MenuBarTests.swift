@@ -40,11 +40,12 @@ private let chats = (1...12).map { i in
     var bar = MenuBarSettings()
     bar[chats[0]] = .pinned
     bar[chats[0]] = .hidden
-    #expect(bar.pins.isEmpty)
     #expect(bar.visible(in: chats, recording: 1).map(\.id) == [2, 3, 4, 5, 6])
-    bar[chats[0]] = .pinned
-    #expect(bar.hidden.isEmpty)
+    bar[chats[0]] = .recent  // shown again, with the pin it had
+    #expect(bar[chats[0]] == .pinned && bar.hidden.isEmpty)
     #expect(bar.visible(in: chats, recording: nil).first == chats[0])
+    bar[chats[0]] = .recent
+    #expect(bar[chats[0]] == .recent && bar.pins.isEmpty)
 }
 
 /// Pinning a chat makes room for it, up to nine.

@@ -1,5 +1,5 @@
 {
-  "originHash" : "4cf1e0dca4f9a7f7203ca04f0f0f1667d484e704d8fc0e8d35aa024c63148d85",
+  "originHash" : "d4d5ced2714c2098e65d40d1ec9c9229790e68bd7c39201ad4f5dab9d41c7f57",
   "pins" : [
     {
       "identity" : "betterswiftax",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/beeper/platform-imessage.git",
       "state" : {
-        "revision" : "c871045d00d48ad7a9cfc2d547b4e12dc46cfb28",
-        "version" : "0.26.10"
+        "revision" : "9e8b7e87c188ed969130d20e7a04e4493bf803c0",
+        "version" : "0.26.13"
       }
     },
     {

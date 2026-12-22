@@ -29,19 +29,20 @@ struct MenuBarSettings: Equatable {
         defaults.set(Array(hidden), forKey: "menuBarHidden")
     }
 
+    /// Hiding a pinned chat keeps its pin for when it's shown again, which setting `.recent` on it does.
     subscript(chat: Chat) -> Choice {
         get { hidden.contains(chat.guid) ? .hidden : pins.contains(chat.guid) ? .pinned : .recent }
         set {
-            guard newValue != self[chat] else { return }
-            pins.removeAll { $0 == chat.guid }
+            let now = self[chat]
+            guard newValue != now else { return }
             hidden.remove(chat.guid)
             switch newValue {
-            case .pinned:
-                pins.append(chat.guid)
-                limit = max(limit, min(pins.count, Self.limits.upperBound))  // a pinned chat always shows
-            case .recent: break
+            case .pinned: if !pins.contains(chat.guid) { pins.append(chat.guid) }
+            case .recent: if now == .pinned { pins.removeAll { $0 == chat.guid } }
             case .hidden: hidden.insert(chat.guid)
             }
+            let showing = pins.count { !hidden.contains($0) }
+            limit = max(limit, min(showing, Self.limits.upperBound))  // a pinned chat always shows
         }
     }
 
@@ -94,7 +95,7 @@ struct MenuBarView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     let pinned = store.chats.count { bar[$0] == .pinned }
                     section("Pinned", note: pinned > bar.limit ? "\(bar.limit) of \(pinned) fit" : nil,
-                            bar.pins.compactMap { guid in matches.first { $0.guid == guid } })
+                            bar.pins.compactMap { guid in matches.first { $0.guid == guid && bar[$0] == .pinned } })
                     if bar.showsRecent {
                         section("Hidden", note: "Still in search and Messages", matches.filter { bar[$0] == .hidden })
                         section("Recent", matches.filter { bar[$0] == .recent })
@@ -102,7 +103,9 @@ struct MenuBarView: View {
                         section("Everyone else", matches.filter { bar[$0] != .pinned })
                     }
                 }
+                .padding(.trailing, 22)
             }
+            .padding(.trailing, -22)  // keeps the scroll bar in the window's margin, off the pins and eyes
             .overlay {
                 if matches.isEmpty { Text(query.isEmpty ? "No chats available" : "No matching chats").foregroundStyle(.secondary) }
             }

@@ -507,22 +507,48 @@ private struct KeyboardScene: View {
     }
 }
 
-/// Perch lands on a wire beside everyone else, and the wire gives.
+/// Perch drops onto a wire beside everyone else, and pushes it down as it lands.
 private struct WireScene: View {
-    @State private var landed = false
-    @State private var sag: CGFloat = 12
+    @State private var time = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let top: CGFloat = 196
-    private static let perched: [(face: Int, at: CGFloat)] = [(0, 0.15), (1, 0.28), (3, 0.72), (4, 0.85)]
 
-    private nonisolated struct Wire: Shape {
-        var sag: CGFloat
-        var animatableData: CGFloat {
-            get { sag }
-            set { sag = newValue }
+    var body: some View {
+        Perched(time: time).task {
+            guard !reduceMotion else { return time = Perched.end }
+            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+            withAnimation(.linear(duration: Perched.end)) { time = Perched.end }
         }
+    }
+}
 
-        func path(in rect: CGRect) -> Path {
+/// The wire and everyone on it, `time` seconds after Perch lets go. The wire and the faces all follow one number, its sag,
+/// so nobody's feet leave it.
+private struct Perched: View, Animatable {
+    var time: Double
+    var animatableData: Double {
+        get { time }
+        set { time = newValue }
+    }
+
+    static let end = 2.2
+    private static let fall = 0.38, top: CGFloat = 196
+    private static let others: [(face: Int, at: CGFloat)] = [(0, 0.15), (1, 0.28), (3, 0.72), (4, 0.85)]
+
+    /// Still until Perch lands, then a spring that starts at Perch's speed.
+    static func sag(_ time: Double) -> CGFloat {
+        let before = 12.0, after = 34.0, t = time - fall
+        guard t > 0 else { return before }
+        let swing = 15.0, damping = 3.2, speed = 560.0
+        return after + exp(-damping * t) * ((before - after) * cos(swing * t) + (speed + damping * (before - after)) / swing * sin(swing * t))
+    }
+
+    /// How far above the wire Perch still is, speeding up as it falls.
+    static func drop(_ time: Double) -> CGFloat { 320 * max(0, 1 - pow(time / fall, 2)) }
+
+    private struct Wire: Shape {
+        let sag: CGFloat
+
+        nonisolated func path(in rect: CGRect) -> Path {
             Path { p in
                 p.move(to: CGPoint(x: 0, y: rect.minY))
                 p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: rect.midX, y: rect.minY + sag * 2))
@@ -530,30 +556,21 @@ private struct WireScene: View {
         }
     }
 
-    /// The wire's height at `t` across it.
-    private func y(_ t: CGFloat) -> CGFloat { Self.top + sag * 4 * t * (1 - t) }
-
     var body: some View {
-        let width = OnboardingView.size.width
+        let width = OnboardingView.size.width, sag = Self.sag(time)
+        let y = { (t: CGFloat) in Self.top + sag * 4 * t * (1 - t) }  // the wire's height at `t` across it
         ZStack(alignment: .topLeading) {
             Wire(sag: sag).stroke(Color(hex: 0x10204A), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .frame(width: width, height: 100).offset(y: Self.top)
-            ForEach(Self.perched, id: \.face) { bird in
+            ForEach(Self.others, id: \.face) { bird in
                 sitting(size: 46) { Face(index: bird.face, size: 46) }
                     .rotationEffect(.degrees(Double(sag * (1 - 2 * bird.at)) * 0.2), anchor: .bottom)
                     .offset(x: width * bird.at - 23, y: y(bird.at) - 55)
             }
             sitting(size: 96, margin: 9) { Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96) }
-                .offset(x: width / 2 - 48, y: y(0.5) - 96 - (landed ? 0 : 320))
+                .offset(x: width / 2 - 48, y: y(0.5) - 96 - Self.drop(time))
         }
         .frame(width: width, height: OnboardingView.sceneHeight, alignment: .topLeading)
-        .task {
-            guard !reduceMotion else { return (landed, sag) = (true, 34) }
-            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
-            withAnimation(.easeIn(duration: 0.38)) { landed = true }  // falling, so it speeds up
-            guard (try? await Task.sleep(for: .milliseconds(360))) != nil else { return }
-            withAnimation(.spring(duration: 0.7, bounce: 0.6)) { sag = 34 }
-        }
     }
 
     /// `content` on two short legs. `margin` is the clear space under it, which an app icon has.

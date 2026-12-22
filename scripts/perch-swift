@@ -1,16 +1,19 @@
 #!/bin/sh
-# Beeper 0.26.10 still presses a toggle repeatedly when AXSelected lags. Keep
-# the change local to Perch's build and let Perch verify the saved tapback.
+# Beeper 0.26.13 presses a toggle repeatedly when AXSelected lags, and looks for
+# a message for only a second, too short when Messages has to open its window.
+# It also takes any message with the right words, so a reaction to one of two
+# identical emoji could land on the other; the patch checks the messages around it.
+# Keep the changes local to Perch's build and let Perch verify the saved tapback.
 set -eu
 cd "$(dirname "$0")/.."
 export GIT_LFS_SKIP_SMUDGE=1
 swift package resolve --force-resolved-versions
 beeper=.build/checkouts/platform-imessage
 patch="$PWD/scripts/perch-tapback.patch"
-sources=src/IMessage/Sources/IMessage
+sources=src/IMessage/Sources
 restore() {
     git -C "$beeper" apply -R "$patch"
-    chmod a-w "$beeper/$sources/Messages/MessagesController.swift" "$beeper/$sources/PlatformAPI.swift"
+    git -C "$beeper" apply --numstat "$patch" | cut -f3 | while read -r file; do chmod a-w "$beeper/$file"; done
 }
 git -C "$beeper" diff --exit-code --quiet HEAD -- "$sources" || {
     echo "Beeper sources already modified. Check for another Perch build." >&2

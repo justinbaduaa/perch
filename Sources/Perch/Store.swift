@@ -18,12 +18,21 @@ struct Pending: Identifiable {
                        attachments: file.map { [Attachment(url: $0, mime: mime)] } ?? [], replyTo: replyTo)
     }
 
-    /// True once chat.db has a row from me that matches: same text, or an attachment with the same file name.
+    /// True once chat.db has it from me: an attachment with the same file name, or the same text, which Messages
+    /// saves as several messages in a row when there's a link in it.
     func landed(in messages: [Message]) -> Bool {
-        messages.contains { m in
-            guard m.fromMe, m.date > date.addingTimeInterval(-5) else { return false }
-            guard let file else { return m.text == text }
-            return m.attachments.contains { $0.url.lastPathComponent == file.lastPathComponent }
+        let mine = messages.filter { $0.fromMe && $0.date > date.addingTimeInterval(-5) }
+        if let file { return mine.contains { $0.attachments.contains { $0.url.lastPathComponent == file.lastPathComponent } } }
+        func words(_ text: String) -> String { text.filter { !$0.isWhitespace } }
+        let sent = words(text)
+        return mine.indices.contains { start in
+            var saved = ""
+            for m in mine[start...] {
+                saved += words(m.text)
+                if saved == sent { return true }
+                if !sent.hasPrefix(saved) { return false }
+            }
+            return false
         }
     }
 }
@@ -52,6 +61,15 @@ struct Pending: Identifiable {
     /// Keep the composer intact when the shortcut takes us back to Search.
     var textDrafts: [Chat.ID: String] = [:]
     var replyTargets: [Chat.ID: Message] = [:]
+    /// The message being edited in each chat's box, with the draft it took the place of.
+    private(set) var editing: [Chat.ID: (message: Message, draft: String?)] = [:]
+    /// Messages being taken back, by guid.
+    private(set) var unsending: Set<String> = []
+    /// The new message being written, which the panel shows in place of the chat list.
+    var newChat: NewChat?
+    let activity = Activity()
+    /// Edits on their way to Messages, by message guid.
+    private(set) var savingEdits: [String: String] = [:]
     private(set) var drafts: [Int64: [URL]] = [:]
     let reactions = Reactions()
     /// Messages' row of recent emoji tapbacks. Picking one sends it through Messages, which adds a row, so it's read
@@ -75,11 +93,15 @@ struct Pending: Identifiable {
         didSet {
             if panelChat != nil { clearSearch() }
             markSeen(panelChat)
+            activity.follow(panelShown ? panelChat : nil)
             Task { await poll() }  // loads its thread now rather than at the next tick
         }
     }
     var panelShown = false {
-        didSet { if !panelShown { clearSearch() } }
+        didSet {
+            if !panelShown { clearSearch() }
+            activity.follow(panelShown ? panelChat : nil)
+        }
     }
     var searchQuery = ""
     var searchSelection: Chat.ID?
@@ -331,6 +353,143 @@ struct Pending: Identifiable {
             if await !send(file: file, to: chat, replyingTo: original) { stage([file], for: chat.id) }
         }
         return text.isEmpty ? true : await send(text, to: chat, replyingTo: original)
+    }
+
+    /// Puts the message in the box to change it.
+    func startEditing(_ message: Message, in chat: Chat) {
+        guard message.canEdit(), savingEdits[message.guid] == nil else {
+            sendErrors[chat.id] = "Messages only allows edits for 15 minutes after sending."
+            return
+        }
+        stopEditing(in: chat)
+        sendErrors[chat.id] = nil
+        replyTargets[chat.id] = nil
+        editing[chat.id] = (message, textDrafts[chat.id])
+        textDrafts[chat.id] = message.text
+    }
+
+    /// Puts back what was in the box before the edit.
+    func stopEditing(in chat: Chat) {
+        guard let edit = editing.removeValue(forKey: chat.id) else { return }
+        textDrafts[chat.id] = edit.draft
+    }
+
+    /// Saves the edit in the box, and says so only once chat.db has it.
+    @discardableResult
+    func saveEdit(in chat: Chat, waits: [Duration] = [.milliseconds(200), .milliseconds(400), .seconds(1), .seconds(2), .seconds(3)]) -> Task<Void, Never>? {
+        guard let message = editing[chat.id]?.message else { return nil }
+        let text = (textDrafts[chat.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        stopEditing(in: chat)
+        guard !text.isEmpty, text != message.text else { return nil }
+        sendErrors[chat.id] = nil
+        savingEdits[message.guid] = text
+        return Task {
+            let failure = await commit(text, to: message, in: chat, waits: waits)
+            savingEdits[message.guid] = nil
+            guard let failure else { return }
+            sendErrors[chat.id] = failure.reason
+            // Back in the box, unless they've started on something else.
+            if failure.retry, editing[chat.id] == nil, textDrafts[chat.id] == nil, message.canEdit() {
+                editing[chat.id] = (message, nil)
+                textDrafts[chat.id] = text
+            }
+        }
+    }
+
+    private func commit(_ text: String, to message: Message, in chat: Chat, waits: [Duration]) async -> (reason: String, retry: Bool)? {
+        guard MessagesApp.hidden == nil else { return ("Messages is hidden. Show it, then save again.", true) }
+        let started = Date.now
+        var refusal: String?
+        do {
+            try await HiddenMessages.edit(message.guid, to: text, chat: chat.guid)
+        } catch let error as HiddenMessages.Failure {
+            return (error.sentence, true)
+        } catch {
+            refusal = error.sentence  // Messages can save the edit even if its automation gave up
+        }
+        for wait in [Duration.zero] + waits {
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            switch try? await db?.result(of: text, editing: message, in: chat.id, since: started) {
+            case .saved:
+                if let i = threads[chat.id]?.firstIndex(where: { $0.guid == message.guid }) {
+                    threads[chat.id]?[i].text = text
+                    threads[chat.id]?[i].edited = true
+                }
+                return nil
+            case .sentAsNew: return ("Messages sent your edit as a new message.", false)
+            case .waiting, nil: continue
+            }
+        }
+        return (refusal ?? "Messages didn’t save your edit.", true)
+    }
+
+    /// Messages' Undo Send. The message goes only once chat.db says it's gone.
+    @discardableResult
+    func unsend(_ message: Message, in chat: Chat, waits: [Duration] = [.milliseconds(200), .milliseconds(400), .seconds(1), .seconds(2), .seconds(3)]) -> Task<Void, Never>? {
+        guard message.canUndo(), !unsending.contains(message.guid) else {
+            sendErrors[chat.id] = "Messages only allows Undo Send for 2 minutes."
+            return nil
+        }
+        guard MessagesApp.hidden == nil else {
+            sendErrors[chat.id] = "Messages is hidden. Show it, then undo again."
+            return nil
+        }
+        if editing[chat.id]?.message.guid == message.guid { stopEditing(in: chat) }
+        sendErrors[chat.id] = nil
+        unsending.insert(message.guid)
+        return Task {
+            defer { unsending.remove(message.guid) }
+            var refusal: String?
+            do { try await HiddenMessages.unsend(message.guid, chat: chat.guid) } catch { refusal = error.sentence }
+            for wait in [Duration.zero] + waits {
+                if wait > .zero { try? await Task.sleep(for: wait) }
+                if (try? await db?.isUnsent(message)) == true {
+                    withAnimation(.smooth(duration: 0.2)) { threads[chat.id]?.removeAll { $0.guid == message.guid } }
+                    return
+                }
+            }
+            sendErrors[chat.id] = refusal ?? "Messages didn’t take it back. They may have it."
+        }
+    }
+
+    func showNotifyFailure(in chat: Chat) { sendErrors[chat.id] = "Messages didn’t notify them. Try it in Messages." }
+
+    /// The chat with exactly these people, if there is one.
+    func chat(with people: [Recipient]) -> Chat? {
+        let keys = Set(people.map(\.id))
+        return chats.first { $0.isGroup == (keys.count > 1) && $0.groupName == nil && Set($0.handles.map(ContactBook.key)) == keys }
+    }
+
+    /// Sends the new message, in the chat these people already have or a new one, then opens it.
+    @discardableResult
+    func sendNewChat(waits: Int = 20) -> Task<Void, Never>? {
+        guard let new = newChat, !new.sending, !new.to.isEmpty else { return nil }
+        let text = new.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let chat = chat(with: new.to) {
+            newChat = nil
+            withAnimation(.smooth(duration: 0.3)) { panelChat = chat }
+            return Task { if await !send(text, to: chat) { textDrafts[chat.id] = text } }
+        }
+        newChat?.sending = true
+        newChat?.error = nil
+        return Task {
+            var refusal: String?
+            do { try await HiddenMessages.start(with: new.to.map(\.handle), text: text) } catch { refusal = error.sentence }
+            // Messages can start the chat even if its automation gave up, and a second try would send twice.
+            for _ in 0..<(refusal == nil ? waits : 4) {
+                await poll()
+                if let chat = chat(with: new.to) {
+                    guard newChat != nil else { return }  // they went back meanwhile
+                    newChat = nil
+                    withAnimation(.smooth(duration: 0.3)) { panelChat = chat }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            newChat?.sending = false
+            newChat?.error = refusal ?? "Couldn’t confirm it. Check Messages before sending again."
+        }
     }
 
     func react(_ emoji: String, to message: Message, in chat: Chat) {

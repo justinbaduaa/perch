@@ -52,7 +52,7 @@ nonisolated struct Message: Identifiable, Equatable {
     let date: Date
     let fromMe: Bool
     let sender: String?
-    let text: String
+    var text: String
     var attachments: [Attachment] = []
     var reactions: [String] = []
     /// My own tapback on it, if any.
@@ -62,6 +62,20 @@ nonisolated struct Message: Identifiable, Equatable {
     var link: LinkPreview?
     /// Mine only.
     var receipt: Receipt?
+    var edited = false
+    /// A plain iMessage that hasn't used up its five edits.
+    var takesEdits = false
+
+    /// An iMessage, so Messages can take it back.
+    var takesUndo = false
+
+    /// Messages allows Undo Send for two minutes.
+    func canUndo(at now: Date = .now) -> Bool { fromMe && takesUndo && receipt != .failed && now.timeIntervalSince(date) < 2 * 60 }
+
+    /// Messages allows an edit for 15 minutes after sending.
+    func canEdit(at now: Date = .now) -> Bool {
+        fromMe && takesEdits && receipt != .failed && now.timeIntervalSince(date) < 15 * 60
+    }
 
     /// Photos, videos and other files: what shows as thumbnails, and what Quick Look steps through.
     var media: [Attachment] { attachments.filter { !$0.isAudio } }
@@ -82,9 +96,11 @@ actor MessagesDB {
     static var readable: Bool { FileHandle(forReadingAtPath: path) != nil }
 
     private var db: OpaquePointer?
+    let file: String
 
     /// Opens without reading, so a missing Full Disk Access shows on the first read, not here.
     init(path: String) throws {
+        file = path
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
             defer { sqlite3_close(db) }
             throw DBError(message: String(cString: sqlite3_errmsg(db)))
@@ -164,7 +180,7 @@ actor MessagesDB {
             SELECT m.ROWID, m.guid, m.date, m.is_from_me, h.id, m.text, m.attributedBody,
                    m.associated_message_type, m.associated_message_guid, m.associated_message_emoji,
                    m.thread_originator_guid, m.balloon_bundle_id, m.payload_data,
-                   m.is_sent, m.is_delivered, m.date_read, m.error
+                   m.is_sent, m.is_delivered, m.date_read, m.error, m.date_edited, m.service, m.message_summary_info
             FROM chat_message_join cmj
             JOIN message m ON m.ROWID = cmj.message_id
             LEFT JOIN handle h ON h.ROWID = m.handle_id
@@ -175,15 +191,20 @@ actor MessagesDB {
             """, chat, chat, from ?? -1, from == nil ? Self.threadLength : 1000) { r in
             let fromMe = r.int(3) != 0
             if r.int(7) == 0 {
-                let raw = r.text(5).flatMap { $0.isEmpty ? nil : $0 } ?? r.data(6).flatMap(decodeAttributedBody) ?? ""
-                let text = raw.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let edited = r.int(17) != 0
+                let text = body(plain: r.text(5), attributed: r.data(6), edited: edited, summary: r.data(19))
                 var message = Message(id: r.int(0), guid: r.text(1) ?? "", date: appleDate(r.int(2)),
                                       fromMe: fromMe, sender: fromMe ? nil : r.text(4), text: text, replyTo: r.text(10))
                 if r.text(11) == "com.apple.messages.URLBalloonProvider", let preview = r.data(12).flatMap(linkPreview) {
                     message.link = preview.link
                     linkImages[message.id] = preview.image
                 }
-                if fromMe { message.receipt = r.receipt(at: 13) }
+                message.edited = edited && !text.isEmpty
+                if fromMe {
+                    message.receipt = r.receipt(at: 13)
+                    message.takesUndo = r.text(18) == "iMessage"
+                    message.takesEdits = message.takesUndo && r.text(11) == nil && !text.isEmpty && editCount(r.data(19)) < 5
+                }
                 rows.append(message)
             } else if let target = r.text(8) {
                 if fromMe {
@@ -210,6 +231,7 @@ actor MessagesDB {
             guard FileManager.default.fileExists(atPath: url.path) else { return }  // pruned or offloaded to iCloud
             let mime = r.text(2) ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? ""
             rows[i].attachments.append(Attachment(url: url, mime: mime))
+            rows[i].takesEdits = false  // a caption is one part of several, and Perch edits whole messages
         }
         for (i, files) in previewFiles {
             guard let n = linkImages[rows[i].id], files.indices.contains(n),
@@ -232,6 +254,35 @@ actor MessagesDB {
         }
 
         return rows.filter { !$0.text.isEmpty || !$0.attachments.isEmpty }
+    }
+
+    /// Whether Messages took `message` back, which leaves its row with nothing in it.
+    func isUnsent(_ message: Message) throws -> Bool {
+        var gone = true
+        try query("SELECT text, attributedBody, date_edited, message_summary_info FROM message WHERE ROWID = ? AND guid = ?",
+                  message.id, message.guid) { r in gone = !unsentParts(r.data(3)).isEmpty }
+        return gone
+    }
+
+    enum EditResult { case saved, sentAsNew, waiting }
+
+    /// What became of an edit begun at `started`. Messages takes it through its own window, where the new text can end up in
+    /// the message box and go out as another message.
+    func result(of text: String, editing message: Message, in chat: Int64, since started: Date) throws -> EditResult {
+        var result = EditResult.waiting
+        try query("""
+            SELECT m.ROWID, m.date, m.date_edited, m.text, m.attributedBody
+            FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
+            WHERE j.chat_id = ? AND m.is_from_me = 1 AND m.ROWID >= ? ORDER BY m.ROWID
+            """, chat, message.id) { r in
+            let since = started.addingTimeInterval(-1)
+            if r.int(0) == message.id {
+                if r.int(2) != 0, appleDate(r.int(2)) >= since { result = .saved }
+            } else if result == .waiting, appleDate(r.int(1)) >= since, body(plain: r.text(3), attributed: r.data(4), edited: false, summary: nil) == text {
+                result = .sentAsNew
+            }
+        }
+        return result
     }
 
     private static func isTapback(_ type: Int64) -> Bool {
@@ -357,6 +408,26 @@ nonisolated private func archiveUID(_ value: Any) -> Int? {
 nonisolated private func appleDate(_ ns: Int64) -> Date { Date(timeIntervalSinceReferenceDate: Double(ns) / 1_000_000_000) }
 
 /// Messages keeps most text only in `attributedBody`, an NSArchiver typedstream of an NSAttributedString.
+/// A message's words. An edit rewrites the attributed text and can leave the plain one as it was.
+nonisolated private func body(plain: String?, attributed: Data?, edited: Bool, summary: Data?) -> String {
+    let plain = unsentParts(summary).isEmpty ? plain.flatMap { $0.isEmpty ? nil : $0 } : nil  // it can outlive an Undo Send
+    let raw = (edited ? attributed.flatMap(decodeAttributedBody) ?? plain : plain ?? attributed.flatMap(decodeAttributedBody)) ?? ""
+    return raw.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// Which parts of a message Undo Send took back.
+nonisolated private func unsentParts(_ summary: Data?) -> [Any] {
+    guard let summary, let info = try? PropertyListSerialization.propertyList(from: summary, format: nil) as? [String: Any] else { return [] }
+    return info["rp"] as? [Any] ?? []
+}
+
+/// How many times a message has been edited: its history in the summary Messages keeps, less the original.
+nonisolated private func editCount(_ summary: Data?) -> Int {
+    guard let summary, let info = try? PropertyListSerialization.propertyList(from: summary, format: nil) as? [String: Any],
+          let history = info["ec"] as? [String: Any] else { return 0 }
+    return max(0, (history.values.compactMap { ($0 as? [Any])?.count }.max() ?? 1) - 1)
+}
+
 nonisolated private func decodeAttributedBody(_ data: Data) -> String? {
     (NSUnarchiver(forReadingWith: data)?.decodeObject() as? NSAttributedString)?.string
 }

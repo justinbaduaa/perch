@@ -53,49 +53,37 @@ struct PerchAppearance: Codable, Equatable {
     }
 }
 
-/// The chat and its preview use the same window material. Floating controls use Liquid Glass.
+/// Liquid Glass with the opacity setting's background color over it, or under it for the small floating controls.
 final class PanelSurface: NSView {
-    enum Kind { case chat, preview, control }
-    private let effect: NSView
+    enum Kind { case chat, control }
+    private let kind: Kind
+    private let glass = NSGlassEffectView()
     private let cover = Cover()
 
     var cornerRadius: CGFloat = 0 {
         didSet {
-            if let glass = effect as? NSGlassEffectView {
-                glass.cornerRadius = cornerRadius
-            } else {
-                effect.layer?.cornerRadius = cornerRadius
-            }
+            glass.cornerRadius = cornerRadius
             cover.layer?.cornerRadius = cornerRadius
         }
     }
 
     var opacity: Double = 0 {
         didSet {
-            cover.alphaValue = opacity
-            if effect is NSVisualEffectView { effect.isHidden = opacity == 1 }
+            cover.alphaValue = kind == .chat ? Self.tint(opacity) : opacity
+            if kind == .chat { glass.isHidden = opacity == 1 }  // nothing shows through, so don't draw it
         }
     }
 
+    /// A chat always keeps some color over the glass, so its text reads over a window of the opposite brightness.
+    /// Most of the way there by the default 30%.
+    static func tint(_ opacity: Double) -> Double { 0.2 + 0.8 * opacity.squareRoot() }
+
     init(_ kind: Kind = .control) {
-        switch kind {
-        case .control:
-            effect = NSGlassEffectView()
-        case .chat, .preview:
-            let material = NSVisualEffectView()
-            material.material = .underWindowBackground
-            material.blendingMode = kind == .chat ? .behindWindow : .withinWindow
-            material.state = .active
-            material.wantsLayer = true
-            material.layer?.masksToBounds = true
-            effect = material
-        }
+        self.kind = kind
         super.init(frame: .zero)
         cover.wantsLayer = true
-        cover.alphaValue = opacity
         // At Solid the floating controls still need glass over their opaque background.
-        let layers = kind == .control ? [cover, effect] : [effect, cover]
-        for background in layers {
+        for background in kind == .control ? [cover, glass] : [glass, cover] {
             background.frame = bounds
             background.autoresizingMask = [.width, .height]
             addSubview(background)
@@ -123,7 +111,7 @@ private struct PreviewSurface: NSViewRepresentable {
     let opacity: Double
 
     func makeNSView(context: Context) -> PanelSurface {
-        let surface = PanelSurface(.preview)
+        let surface = PanelSurface(.chat)
         surface.cornerRadius = 20
         return surface
     }

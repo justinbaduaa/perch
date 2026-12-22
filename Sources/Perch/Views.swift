@@ -14,7 +14,7 @@ struct PanelRoot: View {
     /// The field to type in: the open chat's message box, or the list's search.
     private var ready: PanelField? {
         guard store.panelShown else { return nil }
-        return store.panelChat.map { .composer($0.id) } ?? .search
+        return store.panelChat.map { .composer($0.id) } ?? (store.newChat == nil ? .search : .recipient)
     }
 
     var body: some View {
@@ -27,6 +27,8 @@ struct PanelRoot: View {
                 ConversationView(store: store, chat: chat, focus: $focus)
                     .id(chat.id)
                     .transition(.blurReplace)
+            } else if store.newChat != nil {
+                NewChatView(store: store, focus: $focus).transition(.blurReplace)
             } else {
                 PeopleView(store: store, focus: $focus)
             }
@@ -80,7 +82,7 @@ extension View {
 
 /// The panel's text fields.
 enum PanelField: Hashable {
-    case search
+    case search, recipient, newMessage
     case composer(Chat.ID)
 }
 
@@ -152,7 +154,14 @@ struct PeopleView: View {
                     if let chat = matches.first(where: { $0.id == store.searchSelection }) ?? matches.first { open(chat) }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
+                .padding(.trailing, 28)
                 .background(.quaternary, in: .rect(cornerRadius: 14, style: .continuous))
+                .overlay(alignment: .trailing) {
+                    Button { withAnimation(.smooth(duration: 0.2)) { store.newChat = NewChat() } } label: {
+                        Image(systemName: "square.and.pencil").frame(width: 34, height: 34).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).help("New message").accessibilityLabel("New message")
+                }
                 .padding([.horizontal, .top], 12)
         }
         .onChange(of: selected) {
@@ -319,6 +328,8 @@ struct ConversationView: View {
                             .modifier(PopIn())
                             .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
                     }
+                    if store.activity.typing { TypingDots(name: store.shortName(chat)) }
+                    if let silenced = store.activity.silenced { silencedNote(silenced) }
                     Color.clear.frame(height: 2).id(Self.end)
                 }
                 .padding(.horizontal, 12)
@@ -349,6 +360,18 @@ struct ConversationView: View {
             .frostedTop(height: Self.headerHeight) { header }
             // Opening the panel, or sending, lands on the newest message, as in Messages and Beeper.
             .onChange(of: store.panelShown) { if store.panelShown { pinned = true; proxy.scrollTo(Self.end, anchor: .bottom) } }
+            // An edit takes and leaves the box in one step, too quick for the follow above to stay on.
+            .onChange(of: store.editing[chat.id]?.message.guid) {
+                guard !above else { return }
+                pinned = true
+                Task {
+                    for wait in [50, 400] {
+                        try? await Task.sleep(for: .milliseconds(wait))
+                        pinned = true
+                        proxy.scrollTo(Self.end, anchor: .bottom)
+                    }
+                }
+            }
             .onChange(of: waiting.count) { old, new in
                 if new > old { pinned = true; proxy.scrollTo(Self.end, anchor: .bottom) }
             }
@@ -389,6 +412,20 @@ struct ConversationView: View {
         }
         .onAppear { monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { scrolled($0) ? nil : $0 } }
         .onDisappear { monitor.map(NSEvent.removeMonitor) }
+    }
+
+    /// What Messages writes when the other person has notifications silenced.
+    private func silencedNote(_ silenced: Activity.Silenced) -> some View {
+        VStack(spacing: 2) {
+            Label("\(store.shortName(chat)) has notifications silenced", systemImage: "moon.fill").foregroundStyle(.secondary)
+            if silenced == .canNotify {
+                Button(store.activity.notifying ? "Notifying…" : "Notify Anyway") {
+                    Task { if await !store.activity.notifyAnyway() { store.showNotifyFailure(in: chat) } }
+                }
+                .buttonStyle(.link).disabled(store.activity.notifying)
+            }
+        }
+        .font(.caption).padding(.vertical, 6)
     }
 
     private var messages: [Message] { store.threads[chat.id] ?? [] }
@@ -515,6 +552,17 @@ struct MessageRow: View, Equatable {
     @State private var picking = false
     /// The picker was opened by the menu's smiley, so it opens the Mac's emoji picker straight away.
     @State private var pickingAny = false
+    /// The reaction has been sending long enough to say so. Its emoji is on the bubble from the start.
+    @State private var slow = false
+    private var change: Reactions.Change? { store.reactions.changes[message.guid] }
+
+    /// One line under the bubble, "Delivered • Edited" as Messages writes it.
+    private var status: String {
+        if store.unsending.contains(message.guid) { return "Taking it back…" }
+        let saving = store.savingEdits[message.guid]
+        if let saving, saving != message.text { return "Saving edit…" }  // the thread can have the edit before Messages' automation finishes
+        return [receipt?.label, message.edited || saving != nil ? "Edited" : nil].compactMap(\.self).joined(separator: " • ")
+    }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -530,7 +578,7 @@ struct MessageRow: View, Equatable {
                     if !message.media.isEmpty { MediaGrid(items: message.media, trailing: message.fromMe) }
                     // A bare link shows as its card alone, as in Messages.
                     if !message.text.isEmpty, message.link == nil || message.text.contains(where: \.isWhitespace) {
-                        Text(linkified(message.text))
+                        Text(linkified(store.savingEdits[message.guid] ?? message.text))
                             .foregroundStyle(message.fromMe ? Color.white : .primary)
                             .tint(message.fromMe ? Color.white : Color(nsColor: .linkColor))
                             .padding(.horizontal, 10).padding(.vertical, 6)
@@ -553,7 +601,7 @@ struct MessageRow: View, Equatable {
                     }
                     .offset(x: message.fromMe ? -10 : 10, y: -12)
                 }
-                if let change = store.reactions.changes[message.guid] {
+                if let change, change.phase != .sending || slow {
                     reactionStatus(change)
                 }
                 if let when = store.reminders[message.guid], when > .now {
@@ -561,12 +609,17 @@ struct MessageRow: View, Equatable {
                         .font(.caption2).foregroundStyle(.secondary)
                         .transition(.blurReplace)
                 }
-                if let receipt {
-                    Text(receipt.label).font(.caption2).foregroundStyle(receipt == .failed ? Color.red : .secondary)
+                if !status.isEmpty {
+                    Text(status).font(.caption2).foregroundStyle(receipt == .failed ? Color.red : .secondary)
                         .padding(.horizontal, 4)
                 }
             }
             .contextMenu { if !isPending { menu.labelStyle(.titleAndIcon) } }
+            .task(id: change?.id) {
+                slow = false
+                guard change != nil, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+                withAnimation(.smooth(duration: 0.2)) { slow = true }
+            }
             .offset(x: swipe)
             .background(alignment: swipe < 0 ? .trailing : .leading) {
                 // Laid out where the bubble rests, so it stays put while the bubble slides off it.
@@ -605,8 +658,9 @@ struct MessageRow: View, Equatable {
                 Button("Show & Retry") { store.retryReaction(on: message, in: chat) }
                 Button("Cancel") { store.reactions.dismiss(message.guid) }
             case .targetUnavailable:
-                Text("Couldn't identify this reply.")
-                Button("Open in Messages") {
+                Text("Couldn't find this in Messages.")
+                Button("Retry") { store.retryReaction(on: message, in: chat) }
+                Button("Open Messages") {
                     store.reactions.dismiss(message.guid)
                     store.openInMessages(chat)
                 }
@@ -632,6 +686,7 @@ struct MessageRow: View, Equatable {
             store.react(emoji, to: message, in: chat)
         }
         return VStack(spacing: 2) {
+            if pickingAny { HidesWindow().frame(width: 0, height: 0) }
             HStack(spacing: 2) {
                 ForEach(HiddenMessages.tapbacks, id: \.key) { tapback in
                     EmojiButton(emoji: tapback.emoji, selected: mine == tapback.emoji) { pick(tapback.emoji) }
@@ -642,7 +697,7 @@ struct MessageRow: View, Equatable {
                 ForEach(recent, id: \.self) { emoji in
                     EmojiButton(emoji: emoji, selected: mine == emoji) { pick(emoji) }
                 }
-                MoreEmoji(openAtOnce: pickingAny) { pick(HiddenMessages.plain($0)) }
+                MoreEmoji(openAtOnce: pickingAny, cancelled: { picking = false }) { pick(HiddenMessages.plain($0)) }
             }
         }
         .padding(6)
@@ -671,7 +726,7 @@ struct MessageRow: View, Equatable {
     @ViewBuilder private var menu: some View {
         let urls = message.attachments.map(\.url)
         // The double-click picker's two rows. The Mac's emoji picker needs a text field to type into and a menu can't hold
-        // one, so this smiley opens the double-click picker with the emoji picker already up.
+        // one, so this smiley opens the double-click picker unseen, with the emoji picker already up.
         ControlGroup {
             ForEach(HiddenMessages.tapbacks, id: \.key) { tapback in
                 Button { store.react(tapback.emoji, to: message, in: chat) } label: { Image(nsImage: emojiImage(tapback.emoji)) }
@@ -690,6 +745,8 @@ struct MessageRow: View, Equatable {
         }
         .controlGroupStyle(.palette)
         Button("Reply", systemImage: "arrowshape.turn.up.left", action: reply)
+        if message.canUndo() { Button("Undo Send", systemImage: "arrow.uturn.backward") { store.unsend(message, in: chat) } }
+        if message.canEdit() { Button("Edit", systemImage: "pencil") { store.startEditing(message, in: chat) } }
         Button("Copy", systemImage: "doc.on.doc") {
             if urls.isEmpty {
                 NSPasteboard.general.clearContents()
@@ -738,6 +795,22 @@ private struct ForwardMenu: View {
                 }
             }
         }
+    }
+}
+
+/// Messages' bubble while the other person types.
+private struct TypingDots: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { _ in Circle().fill(.secondary).frame(width: 7, height: 7) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 11)
+        .background(Color(nsColor: .systemFill), in: .rect(cornerRadius: 14, style: .continuous))
+        .padding(.leading, 30)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement().accessibilityLabel("\(name) is typing")
     }
 }
 
@@ -922,7 +995,10 @@ struct Composer: View {
     let focus: FocusState<PanelField?>.Binding
     private var draft: String {
         get { store.textDrafts[chat.id] ?? "" }
-        nonmutating set { store.textDrafts[chat.id] = newValue.isEmpty ? nil : newValue }
+        nonmutating set {
+            store.textDrafts[chat.id] = newValue.isEmpty ? nil : newValue
+            if editing == nil { store.activity.typed(newValue, in: chat) }
+        }
     }
     @State private var pasteMonitor: Any?
 
@@ -932,22 +1008,25 @@ struct Composer: View {
         return "\(replying == nil ? "Note" : "Reply") to \(store.shortName(chat))…"
     }
 
+    private var editing: Message? { store.editing[chat.id]?.message }
+
     private var recordingVoice: Bool { store.recorder.kind == .voice && store.recorder.chatID == chat.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let replying {
+            if let about = editing ?? replying {
                 HStack(spacing: 6) {
-                    Label(replying.text.isEmpty ? "Attachment" : replying.text, systemImage: "arrowshape.turn.up.left")
+                    Label(editing != nil ? "Editing" : about.text.isEmpty ? "Attachment" : about.text,
+                          systemImage: editing != nil ? "pencil" : "arrowshape.turn.up.left")
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Button { self.replying = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).accessibilityLabel("Cancel reply")
+                    Button(action: cancel) { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel(editing != nil ? "Cancel edit" : "Cancel reply")
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 .transition(.blurReplace)
             }
-            if let files = store.drafts[chat.id], !files.isEmpty {
+            if let files = store.drafts[chat.id], !files.isEmpty, editing == nil {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(files, id: \.self) { file in
@@ -967,9 +1046,9 @@ struct Composer: View {
                     .lineLimit(draft.isEmpty ? 1 : 5)  // a cap, not a 1...1 range, which SwiftUI faulted on 100 times an hour
                     .focused(focus, equals: .composer(chat.id))
                     .onSubmit(sendAll)
-                    .onKeyPress(.escape) {  // Esc drops the reply first, then closes the panel
-                        guard replying != nil else { return .ignored }
-                        withAnimation(.smooth(duration: 0.2)) { replying = nil }
+                    .onKeyPress(.escape) {  // Esc drops the edit or reply first, then closes the panel
+                        guard editing != nil || replying != nil else { return .ignored }
+                        cancel()
                         return .handled
                     }
             }
@@ -998,6 +1077,10 @@ struct Composer: View {
                     if recorder.kind == .voice {
                         sendButton("Send", action: finishRecording)
                     }
+                } else if editing != nil {
+                    Spacer()
+                    sendButton("Save ↵", action: sendAll)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
                     Group {
                         tool("waveform", "Record voice") { store.record(.voice, for: chat) }
@@ -1014,8 +1097,8 @@ struct Composer: View {
         .padding(12)
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18, style: .continuous))
         .padding(10)
-        .animation(.smooth(duration: 0.2), value: replying?.guid)
-        .onChange(of: replying?.guid) { if replying != nil { focus.wrappedValue = .composer(chat.id) } }
+        .animation(.smooth(duration: 0.2), value: (editing ?? replying)?.guid)
+        .onChange(of: (editing ?? replying)?.guid) { if editing != nil || replying != nil { focus.wrappedValue = .composer(chat.id) } }
         // ⌘V with files or a picture on the clipboard puts them in the box, as a drop does. Text pastes as usual.
         .onAppear {
             pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -1033,6 +1116,10 @@ struct Composer: View {
     /// Sends what's in the box: staged files, then the text. Clears the field at once; a failed send puts the
     /// text back so nothing typed is lost.
     private func sendAll() {
+        if editing != nil {
+            store.saveEdit(in: chat)
+            return
+        }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !store.drafts[chat.id, default: []].isEmpty else { return }
         let original = replying
@@ -1043,6 +1130,12 @@ struct Composer: View {
                 draft = text
                 replying = original
             }
+        }
+    }
+
+    private func cancel() {
+        withAnimation(.smooth(duration: 0.2)) {
+            if editing != nil { store.stopEditing(in: chat) } else { replying = nil }
         }
     }
 
@@ -1156,6 +1249,7 @@ private struct EmojiButton: View {
 /// the smiley appears, for the right-click menu's smiley.
 private struct MoreEmoji: View {
     var openAtOnce = false
+    let cancelled: () -> Void
     let chosen: (String) -> Void
     @State private var typed = ""
     @FocusState private var focused: Bool
@@ -1172,7 +1266,10 @@ private struct MoreEmoji: View {
         .onChange(of: typed) { _, text in
             // Typed letters aren't tapbacks; digits are emoji only with a keycap after them.
             guard let last = text.last, let first = last.unicodeScalars.first?.properties,
-                  first.isEmojiPresentation || first.isEmoji && last.unicodeScalars.count > 1 else { return }
+                  first.isEmojiPresentation || first.isEmoji && last.unicodeScalars.count > 1 else {
+                if openAtOnce { cancelled() }  // closed the emoji picker and went on typing
+                return
+            }
             chosen(String(last))
         }
         .accessibilityLabel("More emoji")
@@ -1183,6 +1280,19 @@ private struct MoreEmoji: View {
         focused = true
         DispatchQueue.main.async { NSApp.orderFrontCharacterPalette(nil) }
     }
+}
+
+/// Hides the popover it's in, frame and all.
+private struct HidesWindow: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            window?.contentView?.superview?.alphaValue = 0
+            window?.hasShadow = false
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
 }
 
 /// A file waiting in the message box: its thumbnail, and an × to take it out.

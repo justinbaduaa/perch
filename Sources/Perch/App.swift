@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         updater.idle = { [unowned self] in
             !store.panelShown && setup == nil && store.pending.isEmpty && !store.reactions.busy
-                && store.textDrafts.isEmpty && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
+                && store.textDrafts.isEmpty && store.savingEdits.isEmpty && store.unsending.isEmpty && store.newChat == nil && store.drafts.values.allSatisfy(\.isEmpty) && store.recorder.kind == nil
         }
         updater.start()
         Task {

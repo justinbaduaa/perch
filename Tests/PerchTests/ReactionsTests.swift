@@ -22,11 +22,11 @@ import Testing
     }
 
     await pick()
-    #expect(reactions.changes["A"]?.phase == .unconfirmed)
+    #expect(reactions.changes["A"]?.phase == .unconfirmed && sends == 2)
     #expect(confirmed.isEmpty)
     saved = "👍"
     await pick()
-    #expect(sends == 1)
+    #expect(sends == 2)
     #expect(confirmed == ["👍"])
     #expect(reactions.changes.isEmpty)
 }
@@ -116,7 +116,39 @@ import Testing
     #expect(reactions.changes.isEmpty)
 }
 
-@Test func ambiguousReplyStopsWithoutConfirmingOrRepeatingTheReaction() async {
+/// Messages opening its window can take longer than one look for the message.
+@Test func reactionTriesAgainWhenNothingWasPressed() async {
+    let reactions = Reactions()
+    var saved: String?, attempts = 0
+    await reactions.set("❤️", for: "A", read: { .confirmed(saved) }, send: { emoji, _ in
+        attempts += 1
+        if attempts == 1 { throw HiddenMessages.ReactionBlock.targetUnavailable }
+        if attempts == 2 { throw CancellationError() }  // any other failure, with nothing saved
+        saved = emoji
+    }, confirmed: { _ in }, waits: [])?.value
+    #expect(attempts == 3 && reactions.changes.isEmpty)
+}
+
+/// Texts go through the iPhone, so a reaction can stay unsent well past the usual checks.
+@Test func keepsWaitingWhileMessagesIsStillSending() async {
+    let reactions = Reactions()
+    var reads = 0, sends = 0
+    await reactions.set("👍", for: "A", read: {
+        reads += 1
+        return reads == 1 ? .confirmed(nil) : reads < 12 ? .sending : .confirmed("👍")
+    }, send: { _, _ in sends += 1 }, confirmed: { _ in }, waits: [.zero])?.value
+    #expect(sends == 1 && reactions.changes.isEmpty)
+}
+
+/// A press that did nothing gets one more, then Perch says so.
+@Test func quietPressIsTriedOnceMore() async {
+    let reactions = Reactions()
+    var attempts = 0
+    await reactions.set("❤️", for: "A", read: { .confirmed(nil) }, send: { _, _ in attempts += 1 }, confirmed: { _ in }, waits: [])?.value
+    #expect(attempts == 2 && reactions.changes["A"]?.phase == .unconfirmed)
+}
+
+@Test func missingMessageStopsWithoutConfirmingTheReaction() async {
     let reactions = Reactions()
     var attempts = 0
     await reactions.set(nil, for: "reply", read: { .confirmed("👍") }, send: { _, on in
@@ -124,7 +156,7 @@ import Testing
         attempts += 1
         throw HiddenMessages.ReactionBlock.targetUnavailable
     }, confirmed: { _ in Issue.record("Removed an unverified tapback") }, waits: [])?.value
-    #expect(attempts == 1)
+    #expect(attempts == 3)
     #expect(reactions.changes["reply"]?.phase == .targetUnavailable)
     #expect(!reactions.busy)
 }

@@ -302,11 +302,12 @@ private final class Lifted: NSPanel {
         if !isVisible { orderFront(nil) }
         guard contentView?.isHidden == false, fading == nil else { return }
         fading = Task {
-            try? await Task.sleep(for: .milliseconds(250))
+            // macOS can draw the item half a point from where it says it is. Fading over to it as the faces glide to a
+            // stop makes that the end of the glide. After a pause it read as a jump.
+            try? await Task.sleep(for: .milliseconds(40))  // the frame or two the item takes to show its new picture
             guard !Task.isCancelled else { return }
-            // Faded rather than cut: macOS can draw the item half a point from where it says it is.
             await NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.2
+                ctx.duration = 0.16
                 contentView?.animator().alphaValue = 0
             }
             guard !Task.isCancelled else { return }

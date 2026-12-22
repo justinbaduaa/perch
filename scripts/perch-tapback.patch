@@ -1,21 +1,260 @@
+diff --git a/src/IMessage/Sources/IMDatabase/Database/IMDatabase+Messages.swift b/src/IMessage/Sources/IMDatabase/Database/IMDatabase+Messages.swift
+index 2032e24..f666e80 100644
+--- a/src/IMessage/Sources/IMDatabase/Database/IMDatabase+Messages.swift
++++ b/src/IMessage/Sources/IMDatabase/Database/IMDatabase+Messages.swift
+@@ -71,4 +71,5 @@ public extension IMDatabase {
+         order: DateOrdering = .newestFirst,
+         limit: Int = 50,
++        bubblesOnly: Bool = false,
+         withAttachments includeAttachments: Bool = true,
+         ) throws -> some Collection<Message> {
+@@ -82,4 +83,5 @@ public extension IMDatabase {
+         WHERE c.guid = ?
+         \(filter.map { "AND cmj.message_date \($0.comparison) ?" } ?? "")
++        \(bubblesOnly ? "AND m.item_type = 0 AND m.associated_message_type = 0" : "")
+         ORDER BY cmj.message_date \(order.sqlKeyword)
+         LIMIT ?
+diff --git a/src/IMessage/Sources/IMessage/Messages/MessagesAppElements.swift b/src/IMessage/Sources/IMessage/Messages/MessagesAppElements.swift
+index bcb1675..8840d41 100644
+--- a/src/IMessage/Sources/IMessage/Messages/MessagesAppElements.swift
++++ b/src/IMessage/Sources/IMessage/Messages/MessagesAppElements.swift
+@@ -200,11 +200,28 @@ final class MessagesAppElements {
+         guard let description = try? cell.localizedDescription() else { return false }
+         let isFromMe = LocalizedStrings.ownMessageSenders.contains { description.hasPrefix("\($0), ") }
+-        return isFromMe == content.isFromMe && "\(description), ".contains(", \(content.text), ")
++        return isFromMe == content.isFromMe && MessageCellContent.says(description, content.text)
+     }
+ 
+-    static func messageCell(showing content: MessageCellContent, in transcriptView: Accessibility.Element) throws -> Accessibility.Element {
+-        let matches = try transcriptView.children().filter {
++    static func messageCell(showing content: MessageCellContent, in transcriptView: Accessibility.Element, selected: Accessibility.Element? = nil) throws -> Accessibility.Element {
++        let cells = Array(try transcriptView.children())
++        let matches = cells.filter {
+             isMessageCell($0, showing: content) && ((try? isMessageContainerCell($0)) ?? false)
+         }
++        // The same words more than once. Go by the messages around it, then by the one Messages selected, which it
++        // never does for emoji on their own. Checked even for a single match: the right one may not have loaded yet.
++        if content.isRepeated {
++            let bubbles = cells.filter { (try? isMessageContainerCell($0)) ?? false }
++            let said = bubbles.map { (try? $0.localizedDescription()) ?? "" }
++            let ranked = bubbles.indices.compactMap { i -> (cell: Accessibility.Element, agreeing: Int, loaded: Bool)? in
++                guard matches.contains(bubbles[i]),
++                      let agreeing = content.agreement(above: said[..<i].reversed(), below: Array(said[(i + 1)...])) else { return nil }
++                return (bubbles[i], agreeing.agreeing, agreeing.loaded)
++            }
++            let most = ranked.map(\.agreeing).max()
++            let best = ranked.filter { $0.agreeing == most }
++            if best.count == 1, best[0].loaded { return try best[0].cell.children[0] }
++            if let selected, matches.contains(where: { (try? $0.children[0]) == selected }) { return selected }
++            throw ErrorMessage("Found \(best.count) message cells showing the target message instead of one")
++        }
+         guard matches.count == 1 else {
+             throw ErrorMessage("Found \(matches.count) message cells showing the target message instead of one")
+@@ -648,17 +665,16 @@ final class MessagesAppElements {
+     }
+ 
+-    func characterPickerSearchResult(_ search: CharacterPickerSearch) async throws -> Accessibility.Element {
+-        try await find("characterPickerSearchResult") {
+-            let popover = try await characterPickerPopover
+-            // the CPKCharactersTableView within NSScrollView (within _NSPopoverWindow)
+-            let table = try popover.recursiveChildren().lazy.first(where: { (try? $0.role()) == Accessibility.Role.table })
+-                .orThrow(ErrorMessage("couldn't find table view containing emoji results"))
+-            let rows = try table.rows()
+-            guard rows.count == 1,
+-                  let result = rows[0].recursiveChildren().lazy.filter({ (try? $0.role()) == Accessibility.Role.unknown }).dropFirst(search.position).first,
+-                  (try? result.localizedDescription()).map(search.matches) == true
+-            else { return nil }
+-            return result
+-        }
++    /// Where the emoji is among the results. Stickers with the same name come first, which `search.position` can't know.
++    func characterPickerSearchResult(_ search: CharacterPickerSearch) async throws -> Int {
++        let popover = try await characterPickerPopover
++        // the CPKCharactersTableView within NSScrollView (within _NSPopoverWindow)
++        let table = try popover.recursiveChildren().lazy.first(where: { (try? $0.role()) == Accessibility.Role.table })
++            .orThrow(ErrorMessage("couldn't find table view containing emoji results"))
++        let rows = try table.rows()
++        guard rows.count == 1,
++              let result = rows[0].recursiveChildren().lazy.filter({ (try? $0.role()) == Accessibility.Role.unknown }).enumerated()
++                  .first(where: { (try? $0.element.localizedDescription()).map(search.matches) == true })
++        else { throw ErrorMessage("characterPickerSearchResult not found") }
++        return result.offset
+     }
+ 
+diff --git a/src/IMessage/Sources/IMessage/Messages/MessagesController+ResolveMessageCell.swift b/src/IMessage/Sources/IMessage/Messages/MessagesController+ResolveMessageCell.swift
+index 58a23c2..68aaab6 100644
+--- a/src/IMessage/Sources/IMessage/Messages/MessagesController+ResolveMessageCell.swift
++++ b/src/IMessage/Sources/IMessage/Messages/MessagesController+ResolveMessageCell.swift
+@@ -55,4 +55,22 @@ extension MessagesController {
+                 throw ErrorMessage("Could not find text to match the reply's message cell")
+             }
++            var content = MessageCellContent(text: text, isFromMe: message.isFromMe)
++            if let date = message.dateNanosecondsSinceReferenceDate {
++                func said(_ message: Message) -> [String?] {
++                    message.parts.map {
++                        message.balloonBundleID != nil || $0.replacedWithObject ? nil
++                            : $0.attributedSubstring.string.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
++                    }
++                }
++                let own = said(message), index = parts.firstIndex(of: targetPart) ?? 0
++                content.above = try own[..<index].reversed() + db.messages(
++                    in: chatGUID, filter: .before(nanosecondsSinceReferenceDate: date), order: .newestFirst,
++                    limit: 200, bubblesOnly: true, withAttachments: false
++                ).flatMap { said($0).reversed() }
++                content.below = try own.dropFirst(index + 1) + db.messages(
++                    in: chatGUID, filter: .after(nanosecondsSinceReferenceDate: date), order: .oldestFirst,
++                    limit: 200, bubblesOnly: true, withAttachments: false
++                ).flatMap { said($0) }
++            }
+             return MessageCell(
+                 messageGUID: messageGUID,
+@@ -62,5 +80,5 @@ extension MessagesController {
+                 cellRole: nil,
+                 overlay: false,
+-                content: MessageCellContent(text: text, isFromMe: message.isFromMe)
++                content: content
+             )
+         }
+diff --git a/src/IMessage/Sources/IMessage/Messages/MessagesController.swift b/src/IMessage/Sources/IMessage/Messages/MessagesController.swift
+index 50cd6c7..0ee6d5b 100644
 --- a/src/IMessage/Sources/IMessage/Messages/MessagesController.swift
 +++ b/src/IMessage/Sources/IMessage/Messages/MessagesController.swift
-@@ -891,5 +891,5 @@
+@@ -62,7 +62,33 @@ struct MessageCell: Codable {
+ }
+ 
+-struct MessageCellContent: Codable {
++struct MessageCellContent: Codable, CustomStringConvertible {
+     let text: String
+     let isFromMe: Bool
++    /// The bubbles above and below it, nearest first. nil is one without plain text, such as a photo or a link.
++    var above: [String?] = []
++    var below: [String?] = []
++
++    var description: String { "<private>" } // MessageCell is logged
++
++    static func says(_ description: String, _ text: String) -> Bool { "\(description), ".contains(", \(text), ") }
++
++    /// Whether another message nearby would match the same text.
++    var isRepeated: Bool { (above + below).contains { $0.map { Self.says(", \($0)", text) } ?? false } }
++
++    /// How many bubbles around a match are the ones around this message, given their descriptions nearest first.
++    /// nil when the bubble right next to it is a different one, so this is another message with the same words.
++    /// `loaded` is false while Messages still has to load a bubble next to it, which could tell the two apart.
++    func agreement(above cellsAbove: [String], below cellsBelow: [String]) -> (agreeing: Int, loaded: Bool)? {
++        var agreeing = 0
++        let loaded = cellsAbove.isEmpty == above.isEmpty && cellsBelow.isEmpty == below.isEmpty
++        for (cells, texts) in [(cellsAbove, above), (cellsBelow, below)] {
++            if let next = cells.first {
++                guard let text = texts.first else { return nil }
++                if let text, !Self.says(next, text) { return nil }
++            }
++            agreeing += zip(cells, texts).prefix(12).count { cell, text in text.map { Self.says(cell, $0) } ?? false }
++        }
++        return (agreeing, loaded)
++    }
+ }
+ 
+@@ -742,9 +768,19 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+     private func isTapbackPickerOpen() async -> Bool {
+         (try? await elements.iOSContentGroupFirstChild.children().contains {
+-            let id = try? $0.identifier()
+-            return id == "TapbackPickerCollectionView" || id == "Sticker"
++            let (id, role) = (try? $0.fetchOptional(\.identifier, \.role)) ?? (nil, nil)
++            // The button without an identifier adds a custom emoji. It's all that's left of the picker after a search.
++            return id == "TapbackPickerCollectionView" || id == "Sticker" || (id == nil && role == "AXButton")
+         }) ?? false
+     }
+ 
++    /// Escape can cancel a tapback before Messages saves it, so the picker gets to dismiss itself first.
++    private func letTapbackPickerClose() async {
++        for _ in 0..<24 {
++            guard !Task.isCancelled, await isTapbackPickerOpen() else { return }
++            try? await Task.sleep(forTimeInterval: 0.05)
++        }
++        await closeTapbackPicker()
++    }
++
+     private func closeTapbackPicker() async {
+         for _ in 0..<2 {
+@@ -960,13 +996,13 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+             let acceptsCellBeforeOpeningAt = Date().addingTimeInterval(0.6)
+             do {
+-                found = try await retry(withTimeout: 1, interval: 0.2) { () async throws -> (cell: Accessibility.Element, transcript: Accessibility.Element)? in
++                found = try await retry(withTimeout: 4, interval: 0.2) { () async throws -> (cell: Accessibility.Element, transcript: Accessibility.Element)? in
+                     noMessageCell = false
                      let (selected, transcript) = try await currentMessageCell()
                      var cell = selected
 -                    if let content = messageCell.content, !(selected.map { MessagesAppElements.isMessageCell($0, showing: content) } ?? false) {
 +                    if let content = messageCell.content {
                          guard selected != cellBeforeOpening || Date() >= acceptsCellBeforeOpeningAt else {
                              throw ErrorMessage("message cell is still the one from before opening the message")
-@@ -1005,5 +1005,5 @@
+                         }
+-                        cell = try MessagesAppElements.messageCell(showing: content, in: transcript)
++                        cell = try MessagesAppElements.messageCell(showing: content, in: transcript, selected: selected == cellBeforeOpening ? nil : selected)
+                     }
+                     guard let cell else {
+@@ -1040,5 +1076,36 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+                             throw ReactionSearchError(emoji: emoji, underlying: error)
+                         }
+-                        try await openCustomEmojiReactionPicker(messageCell: $0)
++                        // One in the picker's row of recent emoji takes a single press. Searching types keys, which
++                        // Messages can miss while it's in the background.
++                        try await openReactionPicker(messageCell: $0)
++                        let row = try await elements.tapbackPickerCollectionView
++                        func inRow(_ id: String) throws -> Accessibility.Element? {
++                            try row.children().first { (try? $0.identifier()) == id }
++                        }
++                        /// Messages presses the middle of a cell. One cut off at the row's edge would miss and close the picker.
++                        func pressable() throws -> Accessibility.Element? {
++                            guard let cell = try inRow(String(emoji)) else { return nil }
++                            let frame = try cell.frame(), rowFrame = try row.frame()
++                            return rowFrame.minX <= frame.minX + 1 && frame.maxX <= rowFrame.maxX + 1 ? cell : nil
++                        }
++                        /// Only the cells in view are listed: the row starts with "heart" and ends with "openEmojiKeyboardCell".
++                        func scrollRow(_ action: String, to id: String, from other: String) async throws {
++                            try row.supportedActions().first { $0.name.value == action }?()
++                            try? await retry(withTimeout: 0.6, interval: 0.1) { () async throws in
++                                guard try inRow(id) != nil, try inRow(other) == nil else { throw ErrorMessage("emoji row still scrolling") }
++                            }
++                        }
++                        var recent = try pressable()
++                        if recent == nil {
++                            try await scrollRow("AXScrollRightByPage", to: "openEmojiKeyboardCell", from: "heart")
++                            recent = try pressable()
++                        }
++                        if let recent {
++                            if try !recent.isSelected() { try recent.press() }
++                            await letTapbackPickerClose()
++                            return
++                        }
++                        try await scrollRow("AXScrollLeftByPage", to: "heart", from: "openEmojiKeyboardCell") // its search button only works from there
++                        try await elements.addCustomEmojiReactionButton.press()
+                         let searchField: Accessibility.Element
+                         do {
+@@ -1052,6 +1119,7 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+                         openedSearchField = searchField
+                         try searchField.value(assign: search.query)
++                        let position: Int
+                         do {
+-                            _ = try await retry(withTimeout: 3.0, interval: 0.05) { () async throws in
++                            position = try await retry(withTimeout: 3.0, interval: 0.05) { () async throws in
+                                 try await elements.characterPickerSearchResult(search)
+                             }
+@@ -1064,5 +1132,5 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+                         try keyPresser.downArrow()
+                         // 6 columns in the character picker matrix
+-                        let (downArrows, rightArrows) = search.position.quotientAndRemainder(dividingBy: 6)
++                        let (downArrows, rightArrows) = position.quotientAndRemainder(dividingBy: 6)
+                         // navigate to the emoji
+                         for _ in 0..<downArrows { try keyPresser.downArrow(); try await Task.sleep(forTimeInterval: 0.05) }
+@@ -1080,5 +1148,5 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
                      } else {
                          try await openReactionPicker(messageCell: $0)
 -                        let btn = try await { () async throws -> Accessibility.Element in
 +                        let btn = try await retry(withTimeout: 1.2, interval: 0.1) { () async throws -> Accessibility.Element in
                              if isSequoiaOrUp {
                                  return try await elements.tapbackPickerCollectionView.children()
-@@ -1023,15 +1023,8 @@
-
+@@ -1098,15 +1166,8 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+ 
                              return buttons[idx]
 -                        }()
 -
@@ -34,19 +273,38 @@
 +                            try btn.press()
                          }
                      }
-@@ -1039,4 +1032,9 @@
-                     await closeTapbackPicker()
+@@ -1115,5 +1176,5 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
                      throw error
-+                }
-+                // Escape can cancel a tapback before Messages saves it. Let the picker dismiss itself first.
-+                for _ in 0..<24 {
-+                    guard !Task.isCancelled, await isTapbackPickerOpen() else { return }
-+                    try await Task.sleep(forTimeInterval: 0.05)
                  }
-                 await closeTapbackPicker()
+-                await closeTapbackPicker()
++                await letTapbackPickerClose()
+             }
+         }
+@@ -1372,4 +1433,6 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+ 
+         try await withAutomation {
++            try await selectThread(threadID)
++            guard try await messageBodyIsBlank() else { return } // a draft someone left in Messages
+             _ = try await openDeepLink(deepLink)
+         }
+@@ -1377,7 +1440,12 @@ isMessagesAppResponsive=\(isMessagesAppResponsive)
+ 
+     func clearTypingStatus() async throws {
++        guard try await messageBodyIsBlank() else { return }
+         try await elements.messageBodyField.value(assign: "")
+     }
+ 
++    private func messageBodyIsBlank() async throws -> Bool {
++        try await messageFieldValue(elements.messageBodyField).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++    }
++
+     private enum FocusMessageFieldOutcome: CustomStringConvertible {
+         case focused
+diff --git a/src/IMessage/Sources/IMessage/PlatformAPI.swift b/src/IMessage/Sources/IMessage/PlatformAPI.swift
+index 8872094..b835e11 100644
 --- a/src/IMessage/Sources/IMessage/PlatformAPI.swift
 +++ b/src/IMessage/Sources/IMessage/PlatformAPI.swift
-@@ -779,5 +779,5 @@
+@@ -779,5 +779,5 @@ public final class PlatformAPI {
              try await performControllerOperation(
                  name: on ? "addReaction" : "removeReaction",
 -                retries: 2,

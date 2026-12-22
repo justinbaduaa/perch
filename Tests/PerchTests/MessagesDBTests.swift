@@ -36,7 +36,8 @@ import Testing
           date INTEGER, is_from_me INTEGER, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
           associated_message_guid TEXT, associated_message_emoji TEXT, is_read INTEGER DEFAULT 0,
           thread_originator_guid TEXT, balloon_bundle_id TEXT, payload_data BLOB, is_sent INTEGER DEFAULT 0,
-          is_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0, error INTEGER DEFAULT 0);
+          is_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0, error INTEGER DEFAULT 0,
+          date_edited INTEGER DEFAULT 0, service TEXT DEFAULT 'iMessage', message_summary_info BLOB);
         CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER);
         CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT, mime_type TEXT, guid TEXT);
         CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -152,6 +153,10 @@ import Testing
     #expect(!text.landed(in: [row("on it", at: sent.addingTimeInterval(-60))]))  // an older identical message
     #expect(text.landed(in: [row("on it")]))
     #expect(!file.landed(in: [row("on it")]))
+    // Messages saves text with a link in it as several messages.
+    let link = Pending(id: -3, chatID: 1, text: "look at\nhttps://example.com now", file: nil, date: sent)
+    let rows = [row("before"), row("look at"), row("https://example.com"), row("now")]
+    #expect(link.landed(in: rows) && !link.landed(in: Array(rows.dropLast())))
     #expect(file.landed(in: [row("", file: "/Users/x/Library/Messages/Attachments/ab/IMG_1.heic")]))
 }
 
@@ -273,4 +278,113 @@ import Testing
     #expect(Updater.isNewer("v1.4.1", than: "1.4"))
     #expect(!Updater.isNewer("v1.4", than: "1.4"))
     #expect(!Updater.isNewer("v1.3", than: "1.4"))
+}
+
+/// Runs `body` against a chat.db holding one chat with these rows: rowid, text, attributed text, sent, edited, service, history.
+private func withThread(_ rows: [(id: Int, text: String?, attributed: String?, date: Date, edited: Date?, service: String, edits: Int)],
+                        _ body: (MessagesDB) async throws -> Void) async throws {
+    let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).db").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    var db: OpaquePointer?
+    sqlite3_open(path, &db)
+    func hex(_ data: Data) -> String { "X'" + data.map { String(format: "%02x", $0) }.joined() + "'" }
+    func stamp(_ date: Date?) -> Int64 { date.map { Int64($0.timeIntervalSinceReferenceDate * 1e9) } ?? 0 }
+    var sql = """
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER, date INTEGER,
+          is_from_me INTEGER DEFAULT 1, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
+          associated_message_guid TEXT, associated_message_emoji TEXT, thread_originator_guid TEXT, balloon_bundle_id TEXT,
+          payload_data BLOB, is_sent INTEGER DEFAULT 1, is_delivered INTEGER DEFAULT 1, date_read INTEGER DEFAULT 0,
+          error INTEGER DEFAULT 0, date_edited INTEGER, service TEXT, message_summary_info BLOB);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER);
+        CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT, mime_type TEXT, guid TEXT);
+        CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+        """
+    for row in rows {
+        let text = row.text.map { "'\($0)'" } ?? "NULL"
+        let attributed = row.attributed.map { hex(NSArchiver.archivedData(withRootObject: NSAttributedString(string: $0))) } ?? "NULL"
+        let history = row.edits == 0 ? "NULL" : hex(try PropertyListSerialization.data(
+            fromPropertyList: ["ec": ["0": Array(repeating: ["d": 1], count: row.edits + 1)]], format: .binary, options: 0))
+        sql += """
+            INSERT INTO message (ROWID, guid, text, attributedBody, handle_id, date, date_edited, service, message_summary_info)
+              VALUES (\(row.id), 'g\(row.id)', \(text), \(attributed), 0, \(stamp(row.date)), \(stamp(row.edited)), '\(row.service)', \(history));
+            INSERT INTO chat_message_join VALUES (1, \(row.id), \(stamp(row.date)));
+            """
+    }
+    #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(db)
+    try await body(MessagesDB(path: path))
+}
+
+@Test func editsShowTheirNewWordsAndFollowMessagesRules() async throws {
+    let now = Date.now
+    try await withThread([
+        (1, "old words", "new words", now - 60, now - 30, "iMessage", 1),
+        (2, "five times", "five times", now - 50, now - 20, "iMessage", 5),
+        (3, "a text message", nil, now - 40, nil, "SMS", 0),
+        (4, "fresh", nil, now - 30, nil, "iMessage", 0),
+        (5, "long ago", nil, now - 16 * 60, nil, "iMessage", 0),
+    ]) { db in
+        let thread = Dictionary(uniqueKeysWithValues: try await db.messages(chat: 1).map { ($0.id, $0) })
+        #expect(thread[1]?.text == "new words" && thread[1]?.edited == true && thread[1]?.canEdit() == true)
+        #expect(thread[2]?.canEdit() == false)  // Messages stops at five
+        #expect(thread[3]?.canEdit() == false)  // green bubbles can't be edited
+        #expect(thread[4]?.edited == false && thread[4]?.canEdit() == true)
+        #expect(thread[5]?.canEdit() == false)  // past 15 minutes
+    }
+}
+
+@Test func anEditCountsOnlyOnceTheOriginalChanged() async throws {
+    let started = Date.now
+    let original = Message(id: 1, guid: "g1", date: started - 60, fromMe: true, sender: nil, text: "teh plan")
+    func result(_ rows: [(id: Int, text: String?, attributed: String?, date: Date, edited: Date?, service: String, edits: Int)]) async throws -> MessagesDB.EditResult {
+        var out = MessagesDB.EditResult.waiting
+        try await withThread(rows) { out = try await $0.result(of: "the plan", editing: original, in: 1, since: started) }
+        return out
+    }
+    let before = (1, Optional("teh plan"), String?.none, started - 60, Date?.none, "iMessage", 0)
+    #expect(try await result([before]) == .waiting)
+    #expect(try await result([(1, "teh plan", "the plan", started - 60, started + 1, "iMessage", 1)]) == .saved)
+    #expect(try await result([before, (2, "the plan", nil, started + 1, nil, "iMessage", 0)]) == .sentAsNew)
+    // An older edit, or an older message with the same words, proves nothing.
+    #expect(try await result([(1, "teh plan", "teh plan", started - 60, started - 30, "iMessage", 1)]) == .waiting)
+    #expect(try await result([before, (2, "the plan", nil, started - 20, nil, "iMessage", 0)]) == .waiting)
+}
+
+@Test func editingBorrowsTheMessageBoxAndGivesItBack() {
+    let chat = Chat(id: 1, guid: "any;-;Theo", identifier: "Theo", groupName: nil, handles: ["Theo"])
+    let store = Store(chats: [chat], menuBar: MenuBarSettings())
+    var message = Message(id: 1, guid: "g1", date: .now, fromMe: true, sender: nil, text: "teh plan")
+    store.startEditing(message, in: chat)
+    #expect(store.editing[1] == nil && store.sendErrors[1] != nil)  // not one Messages would take
+
+    message.takesEdits = true
+    store.textDrafts[1] = "half a thought"
+    store.startEditing(message, in: chat)
+    #expect(store.textDrafts[1] == "teh plan" && store.sendErrors[1] == nil)
+    store.stopEditing(in: chat)
+    #expect(store.textDrafts[1] == "half a thought" && store.editing[1] == nil)
+
+    store.startEditing(message, in: chat)
+    #expect(store.saveEdit(in: chat) == nil)  // unchanged, so Messages isn't bothered
+    #expect(store.textDrafts[1] == "half a thought" && store.savingEdits.isEmpty)
+}
+
+/// Undo Send empties a message's row and leaves it in chat.db, sometimes with its old words.
+@Test func unsentMessagesAreGoneOnlyWhenMessagesSaysSo() async throws {
+    let now = Date.now
+    try await withThread([(1, "oops", nil, now - 30, nil, "iMessage", 0), (2, "kept", nil, now - 20, nil, "iMessage", 0),
+                          (3, "a text", nil, now - 10, nil, "SMS", 0), (4, "older", nil, now - 3 * 60, nil, "iMessage", 0)]) { db in
+        let before = try await db.messages(chat: 1)
+        let oops = try #require(before.first { $0.id == 1 })
+        #expect(oops.canUndo() && before.first { $0.id == 3 }?.canUndo() == false && before.first { $0.id == 4 }?.canUndo() == false)
+        #expect(try await !db.isUnsent(oops))
+        var handle: OpaquePointer?
+        sqlite3_open(await db.file, &handle)
+        let summary = try PropertyListSerialization.data(fromPropertyList: ["rp": [0]], format: .binary, options: 0).map { String(format: "%02x", $0) }.joined()
+        #expect(sqlite3_exec(handle, "UPDATE message SET message_summary_info = X'\(summary)', date_edited = 5 WHERE ROWID = 1", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(handle)
+        #expect(try await db.isUnsent(oops))
+        #expect(try await db.messages(chat: 1).map(\.id).contains(1) == false)
+    }
 }

@@ -8,6 +8,15 @@ enum MessagesApp {
             .first(where: \.isHidden)
     }
 
+    /// Whether a Messages window is on screen, on this Space.
+    static var hasWindow: Bool {
+        guard !MessagesDB.isFixture, let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first,
+              !app.isHidden,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        return windows.contains { $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier && $0[kCGWindowLayer as String] as? Int == 0 }
+    }
+
     static func showIfHidden() async {
         guard let app = hidden, app.unhide() else { return }
         for _ in 0..<20 {

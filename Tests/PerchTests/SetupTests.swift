@@ -25,10 +25,10 @@ import Testing
 @Test func panelUpdatesAnOpenSurfaceWhenOnlyTheModeChanges() throws {
     _ = NSApplication.shared
     let surface = PanelSurface(.chat)
-    let material = try #require(surface.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+    let behind = try #require(surface.subviews.first as? NSGlassEffectView)
     let cover = try #require(surface.subviews.last)
     surface.opacity = 1
-    #expect(material.isHidden && cover.alphaValue == 1)
+    #expect(behind.isHidden && cover.alphaValue == 1)
     for mode in [NSAppearance.Name.darkAqua, .aqua, .darkAqua] {
         surface.appearance = NSAppearance(named: mode)
         surface.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -38,7 +38,7 @@ import Testing
     }
 
     surface.opacity = 0
-    #expect(!material.isHidden && cover.alphaValue == 0)
+    #expect(!behind.isHidden && cover.alphaValue == PanelSurface.tint(0) && cover.alphaValue < 0.25)  // Clear is clear
 
     let control = PanelSurface(.control)
     control.opacity = 1

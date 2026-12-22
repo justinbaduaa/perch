@@ -66,30 +66,44 @@ nonisolated enum ReactionState: Equatable {
     private func apply(_ change: Change, for guid: String, read: () async throws -> ReactionState,
                        send: (String, Bool) async throws -> Void, waits: [Duration]) async -> Change.Phase? {
         func waitForSavedReaction(where matches: (String?) -> Bool) async -> ReactionState? {
-            for delay in [Duration.zero] + waits {
+            var delays = [Duration.zero] + waits, stillSending = 0
+            while !delays.isEmpty {
+                let delay = delays.removeFirst()
                 if delay > .zero {
                     do { try await Task.sleep(for: delay) } catch { return nil }
                 }
-                if case let .confirmed(value) = try? await read(), matches(value) { return .confirmed(value) }
+                let state = try? await read()
+                if case let .confirmed(value) = state, matches(value) { return .confirmed(value) }
+                // Messages has it but hasn't sent it yet. Texts go through the iPhone, which can take a while.
+                if state == .sending, delays.isEmpty, stillSending < 20, let last = waits.last {
+                    stillSending += 1
+                    delays.append(last)
+                }
             }
             return nil
         }
 
         // A second click on the same emoji removes it. Check the saved state before every attempt, including Retry.
-        guard case let .confirmed(current) = await waitForSavedReaction(where: { _ in true }) else { return .unconfirmed }
-        guard changes[guid]?.id == change.id, current != change.desired, let emoji = change.desired ?? current else { return nil }
-        do {
-            try await send(emoji, change.desired != nil)
-        } catch is HiddenMessages.Failure {
-            return .needsAccess
-        } catch HiddenMessages.ReactionBlock.messagesHidden {
-            return .messagesHidden
-        } catch HiddenMessages.ReactionBlock.targetUnavailable {
-            return .targetUnavailable
-        } catch {
-            // Messages can save the reaction even if its automation timed out.
+        for attempt in 1...3 {
+            guard case let .confirmed(current) = await waitForSavedReaction(where: { _ in true }) else { return .unconfirmed }
+            guard changes[guid]?.id == change.id, current != change.desired, let emoji = change.desired ?? current else { return nil }
+            var gaveUp = false
+            do {
+                try await send(emoji, change.desired != nil)
+            } catch is HiddenMessages.Failure {
+                return .needsAccess
+            } catch HiddenMessages.ReactionBlock.messagesHidden {
+                return .messagesHidden
+            } catch HiddenMessages.ReactionBlock.targetUnavailable {
+                if attempt == 3 { return .targetUnavailable }
+                continue  // nothing was pressed, so there's nothing to wait for
+            } catch {
+                gaveUp = true  // Messages can still have saved it
+            }
+            if await waitForSavedReaction(where: { $0 == change.desired }) != nil { return nil }
+            // Sometimes a press does nothing. One more is safe: it's skipped if the picker already shows the reaction on.
+            guard gaveUp || attempt == 1 else { return .unconfirmed }
         }
-        let result = await waitForSavedReaction { $0 == change.desired }
-        return result == nil ? .unconfirmed : nil
+        return .unconfirmed
     }
 }

@@ -1,5 +1,7 @@
 import ApplicationServices
+import os
 import IMessage
+import PlatformSDK
 
 /// Beeper controls Messages through Accessibility for tapbacks, threaded replies and chat actions.
 nonisolated enum HiddenMessages {
@@ -51,11 +53,64 @@ nonisolated enum HiddenMessages {
         } catch {
             let reason = String(describing: error)
             if reason == "Could not find text to match the reply's message cell"
-                || reason.hasSuffix("message cells showing the target message instead of one") {
+                || reason.hasSuffix("message cells showing the target message instead of one")
+                || reason == "message cell nil" || reason == "message cell not in viewport"
+                || reason == "message cell is still the one from before opening the message" {
                 throw ReactionBlock.targetUnavailable
             }
             throw error
         }
+    }
+
+    static func edit(_ message: String, to text: String, chat: String) async throws {
+        guard let api = try ready(to: "edit messages") else { return }
+        try await api.editMessage(threadID: chat, messageID: message, content: text)
+    }
+
+    /// Messages' Undo Send.
+    static func unsend(_ message: String, chat: String) async throws {
+        guard let api = try ready(to: "undo a send") else { return }
+        try await api.deleteMessage(threadID: chat, messageID: message)
+    }
+
+    /// Starts a chat with a first message, in Messages' own new message window.
+    static func start(with handles: [String], text: String) async throws {
+        guard let api = try ready(to: "start chats") else { return }
+        _ = try await api.createThread(userIDs: handles, title: nil, messageText: text)
+    }
+
+    /// Reports the other person typing or silencing notifications in this chat until called again; nil stops.
+    static func watch(_ chat: String?, _ changed: @escaping @MainActor (Bool, Activity.Silenced?) -> Void) async throws {
+        guard let api = try ready(to: "see who's typing") else { return }
+        let state = OSAllocatedUnfairLock(initialState: (typing: false, silenced: Activity.Silenced?.none))
+        try await api.onThreadSelected(threadID: chat) { events in
+            var typing: Bool?, silenced: Activity.Silenced??
+            for event in events {
+                switch event {
+                case let .userActivity(activityType, _, _, _, _): typing = activityType == .typing
+                case let .userPresenceUpdated(presence):
+                    silenced = .some(presence.status == .dndCanNotify ? .canNotify : presence.status == .dnd ? .silenced : nil)
+                default: break
+                }
+            }
+            let new = (typing: typing, silenced: silenced)
+            let now = state.withLock { state in
+                state = (new.typing ?? state.typing, new.silenced ?? state.silenced)
+                return state
+            }
+            await changed(now.typing, now.silenced)
+        }
+    }
+
+    /// Shows me typing in this chat, or stops.
+    static func type(_ on: Bool, chat: String) async throws {
+        guard let api = try ready(to: "show you typing") else { return }
+        try await api.sendActivityIndicator(type: on ? "typing" : "none", threadID: chat)
+    }
+
+    static func notifyAnyway(chat: String) async throws {
+        guard let api = try ready(to: "notify them") else { return }
+        try await api.notifyAnyway(threadID: chat)
     }
 
     /// Sends text or a file into the thread of the message `original`.
