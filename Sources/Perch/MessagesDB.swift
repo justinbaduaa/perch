@@ -49,7 +49,8 @@ nonisolated enum Receipt: Equatable {
 }
 
 nonisolated struct Message: Identifiable, Equatable {
-    let id: Int64
+    /// Its ROWID, or for one just sent from here, the id its bubble had before it was saved (see `Store.poll`).
+    var id: Int64
     let guid: String
     let date: Date
     let fromMe: Bool
@@ -70,6 +71,9 @@ nonisolated struct Message: Identifiable, Equatable {
 
     /// An iMessage, so Messages can take it back.
     var takesUndo = false
+
+    /// Sent from here, and not in chat.db yet.
+    var isPending: Bool { guid.isEmpty }
 
     /// The guid of the message its thread starts with, which is itself until someone replies.
     var thread: String { replyTo ?? guid }

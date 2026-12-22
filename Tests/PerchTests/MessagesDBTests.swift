@@ -160,15 +160,15 @@ import Testing
         Message(id: 1, guid: "g", date: date, fromMe: fromMe, sender: nil, text: text,
                 attachments: file.map { [Attachment(url: URL(filePath: $0), mime: "image/heic")] } ?? [])
     }
-    #expect(!text.landed(in: [row("on it", fromMe: false)]))
-    #expect(!text.landed(in: [row("on it", at: sent.addingTimeInterval(-60))]))  // an older identical message
-    #expect(text.landed(in: [row("on it")]))
-    #expect(!file.landed(in: [row("on it")]))
+    #expect(text.landed(in: [row("on it", fromMe: false)]) == nil)
+    #expect(text.landed(in: [row("on it", at: sent.addingTimeInterval(-60))]) == nil)  // an older identical message
+    #expect(text.landed(in: [row("on it")]) != nil)
+    #expect(file.landed(in: [row("on it")]) == nil)
     // Messages saves text with a link in it as several messages.
     let link = Pending(id: -3, chatID: 1, text: "look at\nhttps://example.com now", file: nil, date: sent)
     let rows = [row("before"), row("look at"), row("https://example.com"), row("now")]
-    #expect(link.landed(in: rows) && !link.landed(in: Array(rows.dropLast())))
-    #expect(file.landed(in: [row("", file: "/Users/x/Library/Messages/Attachments/ab/IMG_1.heic")]))
+    #expect(link.landed(in: rows) == rows[1] && link.landed(in: Array(rows.dropLast())) == nil)
+    #expect(file.landed(in: [row("", file: "/Users/x/Library/Messages/Attachments/ab/IMG_1.heic")]) != nil)
 }
 
 /// The item is as wide as the stack, and the stack sits in the middle of the spread strip, so it opens out from its centre.

@@ -269,6 +269,12 @@ struct ConversationView: View {
     /// Following the newest message, as Beeper's timeline does: set on reaching the end, cleared only by scrolling up
     /// yourself, so new messages and Perch's own scrolls never unpin it.
     @State private var pinned = true
+    /// While the thread glides up to make room for what just came in: where its top is headed. Nil the rest of the time.
+    @State private var gliding: CGFloat?
+    @State private var glides = 0
+    /// What the thread ended with when it last changed.
+    @State private var end: End?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The id of the marker after the last row: what "the newest message" scrolls to.
     private static let end = "end"
     private static let headerHeight: CGFloat = 60
@@ -287,12 +293,34 @@ struct ConversationView: View {
         var shown: CGFloat { (pull <= replyReach ? pull : replyReach + (pull - replyReach) * 0.25) * way }
     }
 
-    /// A send's bubble scales and fades in by itself: its row is added without animation (see `Store.send`).
+    /// A send's bubble scales and fades in by itself: its row is added without animation (see `Store.post`).
     private struct PopIn: ViewModifier {
-        @State private var shown = false
+        /// Comes up from half its height below, with the rows an open thread moves up to stay in the middle.
+        let rises: Bool
+        @State private var shown: Bool
+        init(_ pops: Bool, rises: Bool = false) {
+            self.rises = rises
+            _shown = State(initialValue: !pops)
+        }
         func body(content: Content) -> some View {
             content.scaleEffect(shown ? 1 : 0.9, anchor: .bottomTrailing).opacity(shown ? 1 : 0)
-                .onAppear { withAnimation(.smooth) { shown = true } }
+                .visualEffect { [shown, rises] row, place in row.offset(y: shown || !rises ? 0 : place.size.height / 2) }
+                .onAppear { withAnimation(.smooth(duration: 0.35)) { shown = true } }
+        }
+    }
+
+    /// The thread's last message, and what shows under it.
+    private struct End: Equatable { var last: Int64?, typing: Bool, silenced: Bool }
+
+    /// Holds the thread's top at `top`, wherever the scroll view has put it. The scroll view takes a new height in one
+    /// step, and only scrolls to the end once it has, so the rows glide over that instead of jumping with it.
+    private struct Glide: ViewModifier, Animatable {
+        var top: CGFloat
+        let on: Bool
+        var animatableData: CGFloat { get { top } set { top = newValue } }
+
+        func body(content: Content) -> some View {
+            content.visualEffect { [top, on] rows, place in rows.offset(y: on ? top - place.frame(in: .named("panel")).minY : 0) }
         }
     }
 
@@ -306,62 +334,59 @@ struct ConversationView: View {
         var pulled: (guid: String, x: CGFloat)?
         /// When they last scrolled. The chat also moves by itself as the message box grows.
         var scrolledAt = Date.distantPast
+        /// The thread's top, when it isn't gliding.
+        var top: CGFloat = 0
     }
 
     var body: some View {
-        let replies = Dictionary(grouping: messages.compactMap(\.replyTo), by: \.self).mapValues(\.count)
+        let all = all
+        let replies = Dictionary(grouping: all.compactMap(\.replyTo), by: \.self).mapValues(\.count)
         ScrollViewReader { proxy in
             ScrollView {
                 // Every row laid out up front: a lazy stack guesses unseen heights and drops rows' pictures as they
                 // scroll away, so the thread jumped near the top. A thread opens with `MessagesDB.threadLength` messages.
                 VStack(spacing: 0) {
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { i, m in
-                        if i == 0 || m.date.timeIntervalSince(messages[i - 1].date) > 3600 {
+                    ForEach(Array(all.enumerated()), id: \.element.id) { i, m in
+                        if i == 0 || m.date.timeIntervalSince(all[i - 1].date) > 3600 {
                             Text(separator.string(from: m.date))
                                 .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6).padding(.bottom, Collapse.gap)
                         }
-                        let next = i + 1 < messages.count ? messages[i + 1] : nil
-                        if let original = quoted(m, after: i > 0 ? messages[i - 1] : nil) {
+                        let next = i + 1 < all.count ? all[i + 1] : nil
+                        if let original = quoted(m, after: i > 0 ? all[i - 1] : nil) {
                             ThreadLink(original: original, reply: m, replies: replies[original.guid] ?? 0) { openThread(original) }
                                 .collapses(store.unsent.contains(m.guid) && next?.replyTo != m.replyTo)
                                 .frosts(under: Self.headerHeight)
                         }
                         MessageRow(store: store, chat: chat, message: m,
-                                   // My unsaved sends, or their typing dots, carry on the last run of messages.
-                                   showAvatar: next == nil ? (m.fromMe ? waiting.isEmpty : !store.activity.typing) : next?.fromMe != m.fromMe || next?.sender != m.sender,
+                                   showAvatar: showsAvatar(m, before: next),
                                    swipe: pull(m),
-                                   receipt: next == nil && waiting.isEmpty ? m.receipt : nil,
+                                   receipt: next == nil ? m.receipt : nil,
                                    reply: { openThread(m) })
                             .equatable()
+                            .modifier(PopIn(m.isPending))
                             .frosts(under: Self.headerHeight)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("panel")) } action: { rows.byGuid[m.guid] = $0 }
+                            // Its guid is part of this, so it's reported again when a send gets one.
+                            .onGeometryChange(for: [String: CGRect].self) { [m.guid: $0.frame(in: .named("panel"))] } action: { if !m.isPending { rows.byGuid.merge($0) { $1 } } }
                             .onDisappear { rows.byGuid[m.guid] = nil }
                             // The open thread's messages leave the chat for the middle.
                             .opacity(store.openThread[chat.id] == m.thread ? 0 : 1)
                             // Room after a reply, so what it answers above and the chat below stay apart.
                             .padding(.bottom, m.replyTo != nil && next != nil && next?.replyTo != m.replyTo && replies[m.guid] == nil ? 10 : 0)
                             .collapses(store.unsent.contains(m.guid))
+                            .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
                         if let count = replies[m.guid] {
                             ThreadCount(count: count, mine: m.fromMe) { openThread(m) }
-                                .collapses(!store.unsent.isEmpty && messages.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) })
+                                .collapses(!store.unsent.isEmpty && all.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) })
                                 .frosts(under: Self.headerHeight)
                         }
                     }
-                    ForEach(waiting) { p in
-                        if let original = quoted(p.message, after: waiting.last { $0.id > p.id }?.message ?? messages.last) {
-                            ThreadLink(original: original, reply: p.message, replies: (replies[original.guid] ?? 0) + 1) { openThread(original) }.padding(.bottom, Collapse.gap)
-                        }
-                        MessageRow(store: store, chat: chat, message: p.message, showAvatar: p.id == waiting.last?.id,
-                                   receipt: p.id == waiting.last?.id ? .sending : nil, isPending: true)
-                            .modifier(PopIn())
-                            .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
-                            .padding(.bottom, Collapse.gap)
-                    }
                     if store.activity.typing { TypingDots(photo: store.photo(chat), name: store.name(chat)).padding(.bottom, Collapse.gap) }
-                    if !chat.isGroup, let silenced = store.activity.silenced(after: waiting.isEmpty ? messages.last : nil) { silencedNote(silenced).padding(.bottom, Collapse.gap) }
+                    if let silenced { silencedNote(silenced).padding(.bottom, Collapse.gap) }
                     Color.clear.frame(height: 2).id(Self.end)
                 }
                 .padding(.horizontal, 12)
+                .modifier(Glide(top: gliding ?? rows.top, on: glides(to: now)))
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("panel")).minY } action: { if !glides(to: now) { rows.top = $0 } }
             }
             .defaultScrollAnchor(.bottom)
             // Rows only ever add at the end, so a fixed top anchor keeps what you're reading still; at the newest
@@ -373,7 +398,14 @@ struct ConversationView: View {
                      height: $0.contentSize.height, composer: $0.contentInsets.bottom)
             } action: { old, new in
                 let resized = new.height != old.height || new.composer != old.composer
-                if new.below <= 1 { pinned = true } else if !resized, new.below > old.below, rows.scrolledAt.timeIntervalSinceNow > -0.3 { pinned = false }  // scrolled up
+                if new.below <= 1 { pinned = true } else if !resized, new.below > old.below, rows.scrolledAt.timeIntervalSinceNow > -0.3 {  // scrolled up
+                    pinned = false
+                    gliding = nil
+                }
+                if resized, glides(to: now) {
+                    if gliding == nil { gliding = rows.top }
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { gliding = PanelRoot.size.height - new.height - new.composer }
+                }
                 // Pinned: stay on the newest message as messages land or the box resizes. Scrolled on the next turn,
                 // since a scroll set from inside this layout callback can be dropped, and again once an animated
                 // change (a tapback, the reply bar) has settled, since one asked for while the height animates is too.
@@ -389,10 +421,10 @@ struct ConversationView: View {
             .scrollDisabled(root != nil)
             .blur(radius: lifted && root != nil ? 9 : 0).opacity(lifted && root != nil ? 0.3 : 1)
             .onChange(of: root == nil) { if root == nil { lifted = false } }  // closed from outside, or its messages are gone
-            .allowsHitTesting(root == nil)
+            .allowsHitTesting(!lifted)
             .accessibilityHidden(root != nil)
             .frostedTop(height: Self.headerHeight) { header }
-            .overlay { if let root { thread(root).padding(.top, Self.headerHeight) } }
+            .overlay { if let root { thread(root) } }
             // Opening the panel, or sending, lands on the newest message, as in Messages and Beeper.
             .onChange(of: store.panelShown) { if store.panelShown { pinned = true; proxy.scrollTo(Self.end, anchor: .bottom) } }
             // An edit takes and leaves the box in one step, too quick for the follow above to stay on.
@@ -407,11 +439,22 @@ struct ConversationView: View {
                     }
                 }
             }
-            .onChange(of: waiting.count) { old, new in
-                if new > old { pinned = true; proxy.scrollTo(Self.end, anchor: .bottom) }
+            .onChange(of: now, initial: true) { old, new in
+                if new.last != old.last, all.last?.isPending == true { pinned = true }
+                if glides(to: new), gliding == nil { gliding = rows.top }
+                end = new
+                guard gliding != nil else { return }
+                if pinned { proxy.scrollTo(Self.end, anchor: .bottom) }
+                glides += 1
+                Task { [glides] in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    guard glides == self.glides, let top = gliding else { return }
+                    rows.top = top
+                    gliding = nil
+                }
             }
             .overlay(alignment: .bottom) {
-                ZStack { if above && root == nil {
+                ZStack { if above && !lifted {
                     Button {
                         pinned = true
                         withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(Self.end, anchor: .bottom) }
@@ -429,7 +472,7 @@ struct ConversationView: View {
             // The thread runs on under the message box, whose glass blurs it, as in Messages.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // With a thread open, everything sent goes in it.
-                Composer(store: store, chat: chat, replying: root,
+                Composer(store: store, chat: chat, replying: lifted ? root : nil,
                          closeThread: closeThread, focus: focus)
             }
         }
@@ -476,8 +519,18 @@ struct ConversationView: View {
 
     private var messages: [Message] { store.threads[chat.id] ?? [] }
 
-    /// My sends in this chat that chat.db doesn't have yet. They show after its rows.
-    private var waiting: [Pending] { store.pending.filter { $0.chatID == chat.id } }
+    /// The thread, then my sends in this chat that chat.db doesn't have yet.
+    private var all: [Message] { messages + store.pending.filter { $0.chatID == chat.id }.map(\.message) }
+
+    private var silenced: Activity.Silenced? { chat.isGroup ? nil : store.activity.silenced(after: all.last) }
+
+    private var now: End { End(last: all.last?.id, typing: store.activity.typing, silenced: silenced != nil) }
+
+    /// Whether the thread is gliding, or about to because something was added to its end. A chat that has just loaded,
+    /// or lost its last message, isn't.
+    private func glides(to now: End) -> Bool {
+        gliding != nil || pinned && end != nil && now != end && end?.last != nil && all.contains { $0.id == end?.last }
+    }
 
     /// The message `m` replies to, unless it or another reply to it is right above.
     private func quoted(_ m: Message, after previous: Message?) -> Message? {
@@ -494,29 +547,53 @@ struct ConversationView: View {
         store.openThread[chat.id] = m.thread
         Task {
             try? await Task.sleep(for: .milliseconds(20))  // its rows start out where they are in the chat
-            withAnimation(.smooth(duration: 0.35)) { lifted = true }
+            withAnimation(.smooth(duration: 0.45)) { lifted = true }
         }
     }
 
     private func closeThread() {
         rows.pulled = nil
-        withAnimation(.smooth(duration: 0.28)) { lifted = false } completion: { store.openThread[chat.id] = nil }
+        withAnimation(.smooth(duration: 0.38)) { lifted = false } completion: {
+            if !lifted { store.openThread[chat.id] = nil }  // unless it was opened again on the way
+        }
     }
 
-    /// Carries a row from its place in the chat to its place in the thread, and back.
+    /// Whether `m` ends its run of messages in the chat, where the picture goes. Their typing dots carry on
+    /// the last run.
+    private func showsAvatar(_ m: Message, before next: Message?) -> Bool {
+        guard let next else { return m.fromMe || !store.activity.typing }
+        return next.fromMe != m.fromMe || next.sender != m.sender
+    }
+
+    /// Where the thread's messages set out from: their places in the chat. One that's scrolled out of sight keeps its
+    /// distance from the nearest one that isn't, so they move as a group and never through each other.
+    private func starts(_ thread: [Message]) -> [String: (top: CGFloat, seen: Bool)] {
+        let frames = thread.map { rows.byGuid[$0.guid] }
+        let seen = frames.indices.filter { i in frames[i].map { $0.maxY > Self.headerHeight && $0.minY < PanelRoot.size.height - 60 } ?? false }
+        guard !seen.isEmpty else { return [:] }
+        var out: [String: (CGFloat, Bool)] = [:]
+        for i in thread.indices {
+            let near = seen.min { abs($0 - i) < abs($1 - i) }!
+            let apart = (min(i, near)..<max(i, near)).reduce(0) { $0 + (frames[$1]?.height ?? 27) + Collapse.gap }
+            out[thread[i].guid] = (frames[near]!.minY + (i < near ? -apart : apart), i == near)
+        }
+        return out
+    }
+
+    /// Carries a row from its place in the chat to its place in the thread, and back. One that didn't show there fades.
     private struct Lift: ViewModifier {
-        /// Its top in the chat, if it shows there, and how far a swipe had pulled it.
-        let from: CGFloat?
+        let from: (top: CGFloat, seen: Bool)?
+        /// How far a swipe had pulled it.
         let pulled: CGFloat
         let lifted: Bool
         @State private var top: CGFloat?
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         func body(content: Content) -> some View {
-            let away = from != nil && !reduceMotion
+            let start = reduceMotion ? nil : from
             content
-                .offset(x: lifted || !away ? 0 : pulled, y: lifted || !away ? 0 : (from ?? 0) - (top ?? from ?? 0))
-                .opacity(lifted || away && top != nil ? 1 : 0)
+                .offset(x: lifted ? 0 : pulled, y: lifted ? 0 : start.map { $0.top - (top ?? $0.top) } ?? 0)
+                .opacity(lifted || start?.seen == true && top != nil ? 1 : 0)
                 // Outside the offset, so this is where the row rests.
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("panel")).minY } action: { top = $0 }
         }
@@ -524,35 +601,52 @@ struct ConversationView: View {
 
     /// A message and its replies by themselves, over the blurred chat. A click beside them closes it.
     private func thread(_ root: Message) -> some View {
-        let saved = messages.filter { $0.thread == root.thread }, sending = waiting.filter { $0.replyTo == root.thread }
+        let all = all, thread = all.filter { $0.thread == root.thread }
+        let starts = starts(thread), newest = all.last?.id
         return GeometryReader { space in
             ScrollView {
                 VStack(spacing: 0) {
                     Text(separator.string(from: root.date)).font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
-                        .opacity(lifted ? 1 : 0).padding(.bottom, Collapse.gap)
-                    ForEach(Array(saved.enumerated()), id: \.element.id) { i, m in
-                        let next = i + 1 < saved.count ? saved[i + 1] : nil
+                        .padding(.bottom, Collapse.gap)
+                        .modifier(Lift(from: thread.first.flatMap { starts[$0.guid] }.map { ($0.top - 34, false) }, pulled: 0, lifted: lifted))
+                    ForEach(Array(thread.enumerated()), id: \.element.id) { i, m in
+                        let next = i + 1 < thread.count ? thread[i + 1] : nil
+                        let inChat = all.firstIndex { $0.id == m.id }.flatMap { $0 + 1 < all.count ? all[$0 + 1] : nil }
+                        // On the way it looks just as it does in the chat, so nothing jumps as it leaves or lands.
                         MessageRow(store: store, chat: chat, message: m,
-                                   showAvatar: next == nil ? !m.fromMe || sending.isEmpty : next?.fromMe != m.fromMe || next?.sender != m.sender,
-                                   receipt: next == nil && sending.isEmpty ? m.receipt : nil,
+                                   showAvatar: !lifted ? showsAvatar(m, before: inChat)
+                                       : next == nil || next?.fromMe != m.fromMe || next?.sender != m.sender,
+                                   receipt: m.id == newest ? m.receipt : nil,
                                    reply: { focus.wrappedValue = .composer(chat.id) })
                             .equatable()
+                            .modifier(PopIn(m.isPending, rises: true))
                             .collapses(store.unsent.contains(m.guid))
-                            .modifier(Lift(from: rows.byGuid[m.guid].map(\.minY).flatMap { $0 > Self.headerHeight ? $0 : nil }, pulled: rows.pulled?.guid == m.guid ? rows.pulled?.x ?? 0 : 0, lifted: lifted))
+                            .modifier(Lift(from: starts[m.guid], pulled: rows.pulled?.guid == m.guid ? rows.pulled?.x ?? 0 : 0, lifted: lifted))
                     }
-                    ForEach(sending) { p in
-                        MessageRow(store: store, chat: chat, message: p.message, showAvatar: p.id == sending.last?.id,
-                                   receipt: p.id == sending.last?.id ? .sending : nil, isPending: true)
-                            .modifier(PopIn()).padding(.bottom, Collapse.gap)
+                    if let last = thread.last, last.id != newest, let receipt = last.receipt {
+                        Text(receipt.label).font(.caption2).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 34).padding(.top, -2)
+                            .modifier(Lift(from: starts[last.guid].map { ($0.top + (rows.byGuid[last.guid]?.height ?? 27) + Collapse.gap - 2, false) },
+                                           pulled: 0, lifted: lifted))
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: space.size.height)
                 .background { Color.clear.contentShape(.rect).onTapGesture(perform: closeThread) }
+                // A reply moves the ones above it up to stay in the middle.
+                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: thread.map(\.id))
             }
             .defaultScrollAnchor(.bottom)
             .scrollIndicators(.never)
             .scrollClipDisabled()
+        }
+        .padding(.top, Self.headerHeight)
+        .mask {  // under the header, as the chat is
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .init(x: 0, y: 0.6), endPoint: .bottom).frame(height: Self.headerHeight)
+                Color.black
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -668,8 +762,8 @@ struct MessageRow: View, Equatable {
     /// Written under it: Messages does this for the thread's last message, when it's mine.
     var receipt: Receipt?
     var reply: () -> Void = {}
-    /// Sent but not yet in chat.db: no menu or tapbacks yet.
-    var isPending = false
+    /// No menu or tapbacks yet.
+    private var isPending: Bool { message.isPending }
     @State private var picking = false
     /// The picker was opened by the menu's smiley, so it opens the Mac's emoji picker straight away.
     @State private var pickingAny = false
@@ -690,7 +784,7 @@ struct MessageRow: View, Equatable {
             if message.fromMe { Spacer(minLength: 40) } else { avatar }
             VStack(alignment: message.fromMe ? .trailing : .leading, spacing: 4) {
                 VStack(alignment: message.fromMe ? .trailing : .leading, spacing: 4) {
-                    ForEach(message.attachments.filter(\.isAudio), id: \.self) { AudioChip(url: $0.url) }
+                    ForEach(Array(message.attachments.filter(\.isAudio).enumerated()), id: \.offset) { AudioChip(url: $1.url) }  // by place: saving a send moves its file
                     if !message.media.isEmpty { MediaGrid(items: message.media, trailing: message.fromMe) }
                     // A bare link shows as its card alone, as in Messages.
                     if !message.text.isEmpty, message.link == nil || message.text.contains(where: \.isWhitespace) {
@@ -756,7 +850,7 @@ struct MessageRow: View, Equatable {
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.message == b.message && a.chat == b.chat && a.showAvatar == b.showAvatar
-            && a.swipe == b.swipe && a.receipt == b.receipt && a.isPending == b.isPending
+            && a.swipe == b.swipe && a.receipt == b.receipt
     }
 
     private var mine: String? { store.reactions.mine(message) }
@@ -1077,11 +1171,15 @@ struct Thumbnail: View {
     let item: Attachment
     /// Crops the picture to fill this; otherwise it fits in a `side` square.
     var fill: CGSize?
-    private let side: CGFloat = 220
-    @State private var image: NSImage?
+    private var side: CGFloat { Self.whole.width }
+    @State private var loaded: NSImage?
     @State private var hovering = false
 
+    private var size: CGSize { fill ?? Self.whole }
+    static let whole = CGSize(width: 220, height: 220)
+
     var body: some View {
+        let image = loaded ?? Thumbnails.made(item.url, size)
         Group {
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: fill == nil ? .fit : .fill)
@@ -1101,13 +1199,33 @@ struct Thumbnail: View {
         .onHover { hovering = $0 }
         .onTapGesture { Preview.shared.toggle(item.url) }
         .draggable(item.url)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("panel")) } action: { Preview.shared.frames[item.url] = $0 }
+        .onGeometryChange(for: [URL: CGRect].self) { [item.url: $0.frame(in: .named("panel"))] } action: { Preview.shared.frames.merge($0) { $1 } }
         .task(id: item.url) {
-            let request = QLThumbnailGenerator.Request(fileAt: item.url, size: fill ?? CGSize(width: side, height: side),
-                                                       scale: 2, representationTypes: .thumbnail)
-            image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
-            Preview.shared.images[item.url] = image
+            // A send's file moves as Messages saves it. The picture stays up until the moved file has one.
+            if let image = await Thumbnails.make(item.url, size) { loaded = image }
+            Preview.shared.images[item.url] = loaded
         }
+    }
+}
+
+/// Pictures of files, kept so one that shows again (a file sent from the message box, or a message in its open thread)
+/// is there from the first frame.
+enum Thumbnails {
+    private static let kept: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 60
+        return cache
+    }()
+
+    private static func key(_ url: URL, _ size: CGSize) -> NSString { "\(url.path) \(size.width)x\(size.height)" as NSString }
+
+    static func made(_ url: URL, _ size: CGSize) -> NSImage? { kept.object(forKey: key(url, size)) }
+
+    static func make(_ url: URL, _ size: CGSize) async -> NSImage? {
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: size, scale: 2, representationTypes: .thumbnail)
+        guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage else { return nil }
+        kept.setObject(image, forKey: key(url, size))
+        return image
     }
 }
 
@@ -1217,6 +1335,7 @@ struct Composer: View {
     }
 
     private var editing: Message? { store.editing[chat.id]?.message }
+    private var showsFiles: Bool { store.drafts[chat.id]?.isEmpty == false && editing == nil }
 
     private var recordingVoice: Bool { store.recorder.kind == .voice && store.recorder.chatID == chat.id }
 
@@ -1232,7 +1351,7 @@ struct Composer: View {
                 .padding(.horizontal, 8)
                 .transition(.blurReplace)
             }
-            if let files = store.drafts[chat.id], !files.isEmpty, editing == nil {
+            if showsFiles, let files = store.drafts[chat.id] {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(files, id: \.self) { file in
@@ -1278,7 +1397,7 @@ struct Composer: View {
                 }
             }
         }
-        .messageBox()
+        .messageBox(files: showsFiles ? DraftChip.side + 6 : 0)
         .animation(.smooth(duration: 0.2), value: editing?.guid)
         .onChange(of: (editing ?? replying)?.guid) { if editing != nil || replying != nil { focus.wrappedValue = .composer(chat.id) } }
         // ⌘V with files or a picture on the clipboard puts them in the box, as a drop does. Text pastes as usual.
@@ -1343,8 +1462,9 @@ struct Composer: View {
         guard !text.isEmpty || !store.drafts[chat.id, default: []].isEmpty else { return }
         let original = replying
         draft = ""
+        let sent = store.sendDraft(text: text, to: chat, replyingTo: original)
         Task {
-            if await !store.sendDraft(text: text, to: chat, replyingTo: original), draft.isEmpty {
+            if await !sent.value, draft.isEmpty {
                 draft = text
             }
         }
@@ -1376,8 +1496,26 @@ struct Composer: View {
 extension View {
     /// The glass pill a message is written in, in Muse's proportions: 42 points tall with round ends, which stay as the
     /// text grows. Muse's is 58, on a box half as wide again.
-    func messageBox() -> some View {
-        font(.system(size: MessageBoxLayout.font)).padding(9).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 21, style: .continuous)).padding(10)
+    /// `files` is how much of it staged files take up, so it can close after them.
+    func messageBox(files: CGFloat = 0) -> some View {
+        font(.system(size: MessageBoxLayout.font)).padding(9)
+            .animation(files == 0 ? .smooth(duration: 0.35) : nil) { $0.modifier(MessageGlass(shown: files, files: files)) }  // not what's in it
+            .padding(10)
+    }
+}
+
+/// The message box's glass. Once its files are sent the box takes its new height in one step, for the thread to glide
+/// to, and the glass alone comes down over it.
+private struct MessageGlass: ViewModifier, Animatable {
+    var shown: CGFloat
+    let files: CGFloat
+    var animatableData: CGFloat { get { shown } set { shown = newValue } }
+
+    func body(content: Content) -> some View {
+        let left = max(0, shown - files)
+        content.padding(.top, left)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 21, style: .continuous))
+            .padding(.top, -left)
     }
 }
 
@@ -1594,6 +1732,7 @@ private struct HidesWindow: NSViewRepresentable {
 
 /// A file waiting in the message box: its thumbnail, and an × to take it out.
 struct DraftChip: View {
+    static let side: CGFloat = 52
     let url: URL
     let remove: () -> Void
     @State private var image: NSImage?
@@ -1602,7 +1741,7 @@ struct DraftChip: View {
         Group {
             if let image { Image(nsImage: image).resizable().scaledToFill() } else { Rectangle().fill(.quaternary) }
         }
-        .frame(width: 52, height: 52)
+        .frame(width: Self.side, height: Self.side)
         .clipShape(.rect(cornerRadius: 10, style: .continuous))
         .overlay(alignment: .topTrailing) {
             Button(action: remove) {
@@ -1613,8 +1752,8 @@ struct DraftChip: View {
         }
         .help(url.lastPathComponent)
         .task(id: url) {
-            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 52, height: 52), scale: 2, representationTypes: .thumbnail)
-            image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
+            image = await Thumbnails.make(url, CGSize(width: Self.side, height: Self.side))
+            _ = await Thumbnails.make(url, Thumbnail.whole)  // for its bubble, once it's sent
         }
     }
 }

@@ -15,17 +15,17 @@ struct Pending: Identifiable {
     var message: Message {
         let mime = file.flatMap { UTType(filenameExtension: $0.pathExtension)?.preferredMIMEType } ?? ""
         return Message(id: id, guid: "", date: date, fromMe: true, sender: nil, text: text,
-                       attachments: file.map { [Attachment(url: $0, mime: mime)] } ?? [], replyTo: replyTo)
+                       attachments: file.map { [Attachment(url: $0, mime: mime)] } ?? [], replyTo: replyTo, receipt: .sending)
     }
 
-    /// True once chat.db has it from me: an attachment with the same file name, or the same text, which Messages
-    /// saves as several messages in a row when there's a link in it.
-    func landed(in messages: [Message]) -> Bool {
+    /// Its message, once chat.db has it from me: an attachment with the same file name, or the same text, which Messages
+    /// saves as several messages in a row when there's a link in it. Then it's the first of those.
+    func landed(in messages: [Message]) -> Message? {
         let mine = messages.filter { $0.fromMe && $0.date > date.addingTimeInterval(-5) }
-        if let file { return mine.contains { $0.attachments.contains { $0.url.lastPathComponent == file.lastPathComponent } } }
+        if let file { return mine.first { $0.attachments.contains { $0.url.lastPathComponent == file.lastPathComponent } } }
         func words(_ text: String) -> String { text.filter { !$0.isWhitespace } }
         let sent = words(text)
-        return mine.indices.contains { start in
+        return mine.indices.first { start in
             var saved = ""
             for m in mine[start...] {
                 saved += words(m.text)
@@ -33,7 +33,7 @@ struct Pending: Identifiable {
                 if !sent.hasPrefix(saved) { return false }
             }
             return false
-        }
+        }.map { mine[$0] }
     }
 }
 
@@ -57,6 +57,8 @@ struct Pending: Identifiable {
     /// Why chat.db could not be read when it is readable, shown in the panel instead of failing silently.
     private(set) var readError: String?
     private(set) var pending: [Pending] = []
+    /// Message guid to the id its bubble had while it was sending, so it stays the same bubble once it's saved.
+    @ObservationIgnored private var sentAs: [String: Int64] = [:]
     private(set) var sendErrors: [Chat.ID: String] = [:]
     /// Keep the composer intact when the shortcut takes us back to Search.
     var textDrafts: [Chat.ID: String] = [:]
@@ -301,16 +303,20 @@ struct Pending: Identifiable {
     /// Show the bubble immediately, then wait for earlier sends before handing it to Messages.
     @discardableResult
     func send(_ text: String = "", file: URL? = nil, to chat: Chat, replyingTo original: Message? = nil) async -> Bool {
+        await post(text, file: file, to: chat, replyingTo: original).value
+    }
+
+    private func post(_ text: String = "", file: URL? = nil, to chat: Chat, replyingTo original: Message?) -> Task<Bool, Never> {
         let p = Pending(id: nextPendingID, chatID: chat.id, text: text, file: file, replyTo: original?.thread)
         nextPendingID -= 1
-        pending.append(p)  // not animated: a scroll asked for while the thread's height animates is dropped, so the send stayed under the message box (its bubble pops in by itself)
+        pending.append(p)  // not animated: the thread glides up to make room by itself (see `ConversationView.Glide`)
         let before = lastSend
         let this = Task {
             _ = await before?.value
             return await hand(p, to: chat, replyingTo: original)
         }
         lastSend = this
-        return await this.value
+        return this
     }
 
     private func hand(_ p: Pending, to chat: Chat, replyingTo original: Message?) async -> Bool {
@@ -349,14 +355,16 @@ struct Pending: Identifiable {
         for id in drafts.keys { drafts[id]?.removeAll { $0.path == file.path } }
     }
 
-    /// Sends the staged files, then the text, as Messages does, all into `original`'s thread if given.
-    /// A file that fails goes back in the box. Returns false if the text failed, so the caller can put it back.
-    func sendDraft(text: String, to chat: Chat, replyingTo original: Message? = nil) async -> Bool {
-        let files = drafts.removeValue(forKey: chat.id) ?? []
-        for file in files {
-            if await !send(file: file, to: chat, replyingTo: original) { stage([file], for: chat.id) }
+    /// Sends the staged files, then the text, as Messages does, all into `original`'s thread if given. Their bubbles show
+    /// at once, as the box empties. A file that fails goes back in the box. False if the text failed, so the caller can
+    /// put it back.
+    func sendDraft(text: String, to chat: Chat, replyingTo original: Message? = nil) -> Task<Bool, Never> {
+        let files = (drafts.removeValue(forKey: chat.id) ?? []).map { ($0, post(file: $0, to: chat, replyingTo: original)) }
+        let words = text.isEmpty ? nil : post(text, to: chat, replyingTo: original)
+        return Task {
+            for (file, sent) in files where await !sent.value { stage([file], for: chat.id) }
+            return await words?.value ?? true
         }
-        return text.isEmpty ? true : await send(text, to: chat, replyingTo: original)
     }
 
     /// Puts the message in the box to change it.
@@ -587,16 +595,19 @@ struct Pending: Identifiable {
             if let id = panelChat?.id, loadedAt[id] != mark {
                 let from = threadStart?.chat == id ? threadStart?.message : nil
                 var thread = try await db.messages(chat: id, from: from)
+                if from == nil, let oldest = thread.first { threadStart = (id, oldest.id) }
+                for p in pending where p.chatID == id {
+                    guard let m = p.landed(in: thread.filter { sentAs[$0.guid] == nil }) else { continue }
+                    sentAs[m.guid] = p.id
+                    pending.removeAll { $0.id == p.id }
+                }
+                for i in thread.indices { if let sent = sentAs[thread[i].guid] { thread[i].id = sent } }
                 // Messages has emptied these, but they're still to burst.
                 for held in threads[id] ?? [] where unsending.contains(held.guid) && !thread.contains(where: { $0.guid == held.guid }) {
                     thread.insert(held, at: thread.firstIndex { $0.date > held.date } ?? thread.endIndex)
                 }
-                if from == nil, let oldest = thread.first { threadStart = (id, oldest.id) }
                 loadedAt[id] = mark
                 if threads[id] != thread { threads[id] = thread }
-                if pending.contains(where: { $0.chatID == id && $0.landed(in: thread) }) {
-                    pending.removeAll { $0.chatID == id && $0.landed(in: thread) }
-                }
                 reactions.reconcile(thread)
             }
             if panelShown {
