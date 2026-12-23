@@ -291,6 +291,12 @@ import Testing
     #expect(!Updater.isNewer("v1.3", than: "1.4"))
 }
 
+@Test func updateTurnedDownWaitsForTheNextRelease() {
+    #expect(Updater.installsItself("v1.5", over: "1.4", declined: nil))
+    #expect(!Updater.installsItself("v1.5", over: "1.4", declined: "v1.5"))
+    #expect(Updater.installsItself("v1.6", over: "1.4", declined: "v1.5"))
+}
+
 /// Runs `body` against a chat.db holding one chat with these rows: rowid, text, attributed text, sent, edited, service, history.
 private func withThread(_ rows: [(id: Int, text: String?, attributed: String?, date: Date, edited: Date?, service: String, edits: Int)],
                         _ body: (MessagesDB) async throws -> Void) async throws {

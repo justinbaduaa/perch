@@ -6,54 +6,84 @@ import Security
 /// GitHub for the latest release. When that's newer it downloads the release's Perch.zip and installs the app inside
 /// only if it passes this copy's own designated requirement (same bundle id, same certificate), the check macOS uses
 /// to carry Full Disk Access and the other grants over. It swaps the app in place once `idle`, then relaunches.
-/// The strip's menu can also check right away (`checkNow`).
+/// The strip's menu can also check right away (`checkNow`), which asks before it installs.
 final class Updater {
     /// Whether a relaunch would lose nothing: no panel, send, staged file, capture or setup window.
     var idle: () -> Bool = { true }
     /// This copy's version, or nil for a build from a checkout, which keeps Info.plist's 0.1 and never updates. Only CI
     /// (and installs from a release) stamp a version.
     let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap { $0 == "0.1" ? nil : $0 }
-    private var checking: Task<Void, Error>?
+    /// The release turned down in `checkNow`, which the timed check then leaves alone. A later one installs as usual.
+    private var declined: String? {
+        get { UserDefaults.standard.string(forKey: "declinedUpdate") }
+        set { UserDefaults.standard.set(newValue, forKey: "declinedUpdate") }
+    }
+    private var installing: Task<Void, Error>?
     private let log = Logger(subsystem: "com.justinbadua.perch", category: "update")
 
     func start() {
-        guard version != nil else { return }
+        guard let version else { return }
         Task {
             try? await Task.sleep(for: .seconds(30))
             while true {
-                do { try await check() } catch { log.error("Update failed: \(error, privacy: .public)") }
+                do {
+                    let tag = try await latest()
+                    if Self.installsItself(tag, over: version, declined: declined) { try await install(tag) }
+                } catch { log.error("Update failed: \(error, privacy: .public)") }
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
         }
     }
 
-    /// Check for Updates in the strip's menu. A newer release installs and relaunches as the timed check does, otherwise
-    /// an alert says this copy is the latest or why the update failed.
+    /// Check for Updates in the strip's menu: offers a newer release, or says this copy is the latest or what went wrong.
     func checkNow() {
         guard let version else { return }
         Task {
-            let alert = NSAlert()
             do {
-                try await check()
-                alert.messageText = "Perch is up to date"
-                alert.informativeText = "Version \(version) is the latest."
+                let tag = try await latest()
+                guard Self.isNewer(tag, than: version) else {
+                    _ = show("Perch is up to date", "Version \(version) is the latest.")
+                    return
+                }
+                let next = idle() ? "Perch will close and reopen by itself." : "Perch will update once its windows are closed and your drafts are sent or cleared."
+                let wanted = show("Perch \(tag.trimmingPrefix("v")) is available", "You have \(version). \(next)", buttons: "Update", "Later")
+                declined = wanted ? nil : tag
+                if wanted { try await install(tag, poll: .seconds(1)) } else { installing?.cancel() }
             } catch {
-                alert.messageText = "Perch couldn't update"
-                alert.informativeText = error.localizedDescription
+                _ = show("Perch couldn't update", error.localizedDescription)
             }
-            NSApp.activate()
-            alert.runModal()
         }
     }
 
-    /// One check at a time: a second joins the one in flight, which may be waiting for `idle`.
-    private func check() async throws {
-        if let checking { return try await checking.value }
-        guard let version else { return }
-        let task = Task { try await update(from: version) }
-        checking = task
-        defer { checking = nil }
-        try await task.value
+    /// Shows an alert in front of every app. True for its first button.
+    private func show(_ title: String, _ text: String, buttons: String...) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        for button in buttons { alert.addButton(withTitle: button) }
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// One install at a time: a second joins the one in flight, which may be waiting for `idle`. Returns if it's cancelled.
+    private func install(_ tag: String, poll: Duration = .seconds(30)) async throws {
+        let task = installing ?? Task { try await update(to: tag, poll: poll) }
+        installing = task
+        let result = await task.result
+        if installing == task { installing = nil }
+        if !task.isCancelled { try result.get() }
+    }
+
+    /// The newest release's tag, "v1.10".
+    private func latest() async throws -> String {
+        struct Release: Decodable { let tag_name: String }
+        let url = URL(string: "https://api.github.com/repos/justinbaduaa/perch/releases/latest")!
+        return try JSONDecoder().decode(Release.self, from: try await URLSession.shared.data(from: url).0).tag_name
+    }
+
+    /// Whether the timed check installs the release tagged `tag` without asking.
+    static func installsItself(_ tag: String, over version: String, declined: String?) -> Bool {
+        isNewer(tag, than: version) && tag != declined
     }
 
     /// Whether the release tagged `tag` ("v1.10") is later than `version` ("1.9").
@@ -61,13 +91,8 @@ final class Updater {
         String(tag.trimmingPrefix("v")).compare(version, options: .numeric) == .orderedDescending
     }
 
-    /// Installs the latest release over this copy and relaunches, or returns when this copy is the latest.
-    private func update(from current: String) async throws {
-        struct Release: Decodable { let tag_name: String }
-        let latest = URL(string: "https://api.github.com/repos/justinbaduaa/perch/releases/latest")!
-        let tag = try JSONDecoder().decode(Release.self, from: try await URLSession.shared.data(from: latest).0).tag_name
-        guard Self.isNewer(tag, than: current) else { return }
-
+    /// Installs the release tagged `tag` over this copy and relaunches, looking for an `idle` moment every `poll`.
+    private func update(to tag: String, poll: Duration) async throws {
         let here = Bundle.main.bundleURL
         // On the app's own volume, so the swap is a rename.
         let work = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: here, create: true)
@@ -79,7 +104,8 @@ final class Updater {
         let app = work.appending(path: "Perch.app")
         try Self.checkSigner(of: app)
 
-        while !idle() { try await Task.sleep(for: .seconds(30)) }
+        while !idle() { try await Task.sleep(for: poll) }
+        try Task.checkCancellation()  // turned down while it downloaded
         _ = try FileManager.default.replaceItemAt(here, withItemAt: app)
         log.notice("Updated to \(tag, privacy: .public)")
         try? FileManager.default.removeItem(at: work)  // the defers don't run past terminate
