@@ -45,7 +45,8 @@ To move Perch, hold **⌘** and drag the compact stack of avatars left or right 
 - Click "•••" to see all chats. Type to filter, use ↑ and ↓ to move through the results, and press Return to open the highlighted chat. Return opens the first match if you haven't moved the selection.
 - Clicking an avatar shows its name in a pill, which grows into the panel. Clicking another one slides the panel over; clicking the same one, or anywhere else, closes it.
 - With the panel open, hovering another avatar changes the composer to "Switch to …".
-- A message you send shows at once with Sending… under it, and goes out after the ones before it, so they arrive in order. Your last message then says Sent, Delivered, Read or Not Delivered, as in Messages. A failed send puts your text back.
+- A message you send leaves the message box at once, and goes out after the ones before it, so they arrive in order. Nothing shows under it until it arrives; then it says Delivered, and Read once they've seen it, as in Messages. A failed send puts your text back.
+- One to three emoji on their own show large, without a bubble.
 - Drag a file toward the faces in the menu bar and a pill drops under the nearest one, "Drop to Ashley", following you from face to face. Let go and that chat opens with the file in its message box.
 - Dropped files, pasted files and pictures (⌘V), files attached with + and screen captures wait in the message box with an × each; the arrow or Return sends them, then your text.
 - The microphone records a voice note, with a live waveform: the arrow stops and sends it, × throws it away.

@@ -19,20 +19,25 @@ import SwiftUI
     /// The chat Messages is showing me typing in.
     @ObservationIgnored private var shown: String?
     @ObservationIgnored private var pause: Task<Void, Never>?
+    /// The dots, on their way out.
+    @ObservationIgnored private var fading: Task<Void, Never>?
     /// Each call to Messages waits for the one before, so a stop can't overtake its start.
     @ObservationIgnored private var last: Task<Void, Never>?
     /// How long a chat stays open before Messages is asked to open it too.
     private let settling: Duration
+    /// How long the dots wait for the message they were for.
+    private let lingering: Duration
     private let canWatch: () -> Bool
     private let watch: (String?, @escaping @MainActor (Bool, Silenced?) -> Void) async throws -> Void
     private let type: (Bool, String) async throws -> Void
     private let notify: (String) async throws -> Void
 
-    init(settling: Duration = .milliseconds(500), canWatch: @escaping () -> Bool = { AXIsProcessTrusted() && MessagesApp.hasWindow },
+    init(settling: Duration = .milliseconds(500), lingering: Duration = .seconds(1), canWatch: @escaping () -> Bool = { AXIsProcessTrusted() && MessagesApp.hasWindow },
          watch: @escaping (String?, @escaping @MainActor (Bool, Silenced?) -> Void) async throws -> Void = HiddenMessages.watch,
          type: @escaping (Bool, String) async throws -> Void = HiddenMessages.type,
          notify: @escaping (String) async throws -> Void = HiddenMessages.notifyAnyway) {
         self.settling = settling
+        self.lingering = lingering
         self.canWatch = canWatch
         self.watch = watch
         self.type = type
@@ -47,6 +52,7 @@ import SwiftUI
         if guid != nil, !canWatch() { guid = nil }
         guard guid != watched else { return }
         stopTyping()
+        fading?.cancel()
         (typing, silenced, notifying) = (false, nil, false)
         watched = guid
         follows += 1
@@ -58,10 +64,26 @@ import SwiftUI
             guard follow == follows else { return }
             try await watch(guid) { [weak self] typing, silenced in
                 guard let self, watched == guid, guid != nil else { return }
-                self.typing = typing
+                if typing { fading?.cancel(); self.typing = true } else if self.typing { fade() }
                 self.silenced = silenced
             }
         }
+    }
+
+    /// Messages drops the dots a moment before the message is in chat.db. They wait for it, so it takes their place and the
+    /// chat doesn't slide down and up again.
+    private func fade() {
+        fading?.cancel()
+        fading = Task { [weak self, lingering] in
+            guard (try? await Task.sleep(for: lingering)) != nil else { return }
+            self?.typing = false
+        }
+    }
+
+    /// Their message landed.
+    func answered() {
+        fading?.cancel()
+        typing = false
     }
 
     /// The message box changed. Theirs shows me typing until I send, clear the box or stop for five seconds.

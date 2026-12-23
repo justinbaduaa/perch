@@ -608,6 +608,7 @@ struct Pending: Identifiable {
                     thread.insert(held, at: thread.firstIndex { $0.date > held.date } ?? thread.endIndex)
                 }
                 loadedAt[id] = mark
+                if let last = thread.last, !last.fromMe, let old = threads[id]?.last, last.date > old.date { activity.answered() }
                 if threads[id] != thread { threads[id] = thread }
                 reactions.reconcile(thread)
             }

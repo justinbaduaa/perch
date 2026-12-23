@@ -69,6 +69,22 @@ private let team = Chat(id: 2, guid: "any;+;team", identifier: "team", groupName
     #expect(!activity.typing)
 }
 
+@Test func dotsWaitForTheirMessage() async throws {
+    var report: (@MainActor (Bool, Activity.Silenced?) -> Void)?
+    let activity = Activity(settling: .zero, lingering: .milliseconds(100), canWatch: { true }, watch: { _, changed in report = changed }, type: { _, _ in }, notify: { _ in })
+    activity.follow(theo)
+    await activity.settle()
+    report?(true, nil)
+    report?(false, nil)  // Messages has the message, chat.db doesn't yet
+    #expect(activity.typing)
+    activity.answered()
+    #expect(!activity.typing)
+    report?(true, nil)
+    report?(false, nil)  // they thought better of it
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(!activity.typing)
+}
+
 @Test func notifyAnywayNeedsNoMessagesWindow() async {
     let activity = Activity(settling: .zero, canWatch: { false }, watch: { _, _ in }, type: { _, _ in }, notify: { _ in })
     var last = Message(id: 1, guid: "A", date: .now, fromMe: true, sender: nil, text: "hi")
