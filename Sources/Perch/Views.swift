@@ -320,6 +320,8 @@ struct ConversationView: View {
         var scrolledAt = Date.distantPast
         /// The thread's top, when it isn't gliding.
         var top: CGFloat = 0
+        /// How far the newest message sits below what shows.
+        var below: CGFloat = 0
     }
 
     var body: some View {
@@ -374,7 +376,7 @@ struct ConversationView: View {
                     }
                     .padding(.horizontal, 12)
                     // Rows close up and make room as the thread glides, not in one step under it.
-                    .animation(reduceMotion || !arrives ? nil : .smooth(duration: 0.35), value: now)
+                    .animation(reduceMotion || !arrives && root == nil ? nil : .smooth(duration: 0.35), value: now)
                     .modifier(Glide(top: gliding ?? rows.top, on: glides(to: now)))
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("panel")).minY } action: { if !glides(to: now) { rows.top = $0 } }
                     // Outside the glide: scrolling to it in the middle of one would stop short by however far is left.
@@ -390,6 +392,7 @@ struct ConversationView: View {
                 Fold(below: $0.contentSize.height - ($0.visibleRect.maxY - $0.contentInsets.bottom),
                      height: $0.contentSize.height, composer: $0.contentInsets.bottom)
             } action: { old, new in
+                rows.below = new.below
                 let resized = new.height != old.height || new.composer != old.composer
                 if new.below <= 1 { pinned = true } else if !resized, new.below > old.below, rows.scrolledAt.timeIntervalSinceNow > -0.3 {  // scrolled up
                     pinned = false
@@ -402,18 +405,25 @@ struct ConversationView: View {
                 // Pinned: stay on the newest message as messages land or the box resizes. Scrolled on the next turn,
                 // since a scroll set from inside this layout callback can be dropped, and again once an animated
                 // change (a tapback, the reply bar) has settled, since one asked for while the height animates is too.
-                if pinned && resized {
+                // Not behind an open thread, where the chat stays put, as in Messages.
+                if pinned && resized && root == nil {
                     Task {
                         proxy.scrollTo(Self.end, anchor: .bottom)
                         try? await Task.sleep(for: .milliseconds(450))
-                        if pinned { proxy.scrollTo(Self.end, anchor: .bottom) }
+                        if pinned && root == nil { proxy.scrollTo(Self.end, anchor: .bottom) }
                     }
                 }
                 above = !pinned && new.below > 40
             }
             .scrollDisabled(root != nil)
             .blur(radius: lifted && root != nil ? 9 : 0).opacity(lifted && root != nil ? 0.3 : 1)
-            .onChange(of: root == nil) { if root == nil { lifted = false } }  // closed from outside, or its messages are gone
+            // Closing a thread goes on to what came in meanwhile, unless they had scrolled up.
+            .onChange(of: lifted) { if !lifted, pinned { withAnimation(.smooth(duration: 0.38)) { proxy.scrollTo(Self.end, anchor: .bottom) } } }
+            .onChange(of: root == nil) {
+                guard root == nil else { return }
+                lifted = false  // closed from outside, or its messages are gone
+                if pinned { proxy.scrollTo(Self.end, anchor: .bottom) }
+            }
             .allowsHitTesting(!lifted)
             .accessibilityHidden(root != nil)
             .frostedTop(height: Self.headerHeight) { header }
@@ -422,7 +432,7 @@ struct ConversationView: View {
             .onChange(of: store.panelShown) { if store.panelShown { pinned = true; proxy.scrollTo(Self.end, anchor: .bottom) } }
             // An edit takes and leaves the box in one step, too quick for the follow above to stay on.
             .onChange(of: store.editing[chat.id]?.message.guid) {
-                guard !above else { return }
+                guard !above, root == nil else { return }
                 pinned = true
                 Task {
                     for wait in [50, 400] {
@@ -433,7 +443,7 @@ struct ConversationView: View {
                 }
             }
             .onChange(of: now, initial: true) { old, new in
-                if new.last != old.last, all.last?.isPending == true { pinned = true }
+                if new.last != old.last, all.last?.isPending == true, root == nil { pinned = true }
                 if glides(to: new), gliding == nil { gliding = rows.top }
                 end = new
                 guard gliding != nil else { return }
@@ -528,9 +538,9 @@ struct ConversationView: View {
     private static func told(_ all: [Message]) -> Int64? { all.last { $0.fromMe && $0.receipt?.arrived == true }?.id }
 
     /// Whether the thread is gliding, or about to because something was added to its end. A chat that has just loaded,
-    /// or lost its last message, isn't.
+    /// or lost its last message, isn't, nor is one behind an open thread.
     private func glides(to now: End) -> Bool {
-        gliding != nil || pinned && end != nil && now != end && end?.last != nil && all.contains { $0.id == end?.last }
+        gliding != nil || pinned && root == nil && end != nil && now != end && end?.last != nil && all.contains { $0.id == end?.last }
     }
 
     /// The message `m` replies to, unless it or another reply to it is right above.
@@ -566,10 +576,11 @@ struct ConversationView: View {
         return next.fromMe != m.fromMe || next.sender != m.sender
     }
 
-    /// Where the thread's messages set out from: their places in the chat. One that's scrolled out of sight keeps its
-    /// distance from the nearest one that isn't, so they move as a group and never through each other.
+    /// Where the thread's messages set out from, and go back to: their places in the chat, counting the scroll to the
+    /// newest message that closing the thread makes when pinned. One that's scrolled out of sight keeps its distance
+    /// from the nearest one that isn't, so they move as a group and never through each other.
     private func starts(_ thread: [Message]) -> [String: (top: CGFloat, seen: Bool)] {
-        let frames = thread.map { rows.byGuid[$0.guid] }
+        let frames = thread.map { rows.byGuid[$0.guid]?.offsetBy(dx: 0, dy: pinned ? -rows.below : 0) }
         let seen = frames.indices.filter { i in frames[i].map { $0.maxY > Self.headerHeight && $0.minY < PanelRoot.size.height - 60 } ?? false }
         guard !seen.isEmpty else { return [:] }
         var out: [String: (CGFloat, Bool)] = [:]
