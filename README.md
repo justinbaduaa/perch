@@ -2,6 +2,8 @@
 
 iMessage in your Mac's menu bar.
 
+<img src="docs/chat.png" width="420" alt="Perch open under the menu bar, with a chat">
+
 ## Why I built it
 
 When I'm working I want to see who texted me without getting notifications. With Perch I just glance up. A blue ring means they texted.
@@ -30,6 +32,8 @@ Perch updates itself after that. Your messages stay on your Mac.
 ## Try this
 
 Drag a photo onto someone to send it. Double-click a message to react. Swipe one with two fingers to reply.
+
+<img src="docs/drop.png" width="420" alt="Dropping a photo on a face in the menu bar">
 
 [Everything else it does](docs/guide.md) · [Build it yourself](docs/develop.md)
 
