@@ -46,6 +46,24 @@ import Testing
     #expect(!glass.isHidden)
 }
 
+@Test func messagePhotosUpgradeAndToggleIndependently() throws {
+    let old = Data(#"{"mode":"Dark","opacity":0.7}"#.utf8)
+    var style = try JSONDecoder().decode(PerchAppearance.self, from: old)
+    #expect(style.mode == .dark && style.opacity == 0.7)
+    #expect(style.showMyAvatar && style.showDirectAvatar)
+
+    for mine in [true, false] {
+        for theirs in [true, false] {
+            style.showMyAvatar = mine
+            style.showDirectAvatar = theirs
+            #expect(style.showsAvatar(fromMe: true, isGroup: false) == mine)
+            #expect(style.showsAvatar(fromMe: true, isGroup: true) == mine)
+            #expect(style.showsAvatar(fromMe: false, isGroup: false) == theirs)
+            #expect(style.showsAvatar(fromMe: false, isGroup: true))
+        }
+    }
+}
+
 @Test func appearanceRestoresCustomColorAndSolidMode() throws {
     let suite = "perch-test-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -53,6 +71,8 @@ import Testing
 
     var style = PerchAppearance.load(from: defaults)
     #expect(style.mode == .system && style.matches(.blue))
+    style.showMyAvatar = false
+    style.showDirectAvatar = false
     style.mode = .light
     style.opacity = 1
     style.unreadColor = Color(red: 0.3, green: 0.6, blue: 0.9)

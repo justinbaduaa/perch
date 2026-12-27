@@ -340,7 +340,7 @@ struct ConversationView: View {
                             }
                             let next = i + 1 < all.count ? all[i + 1] : nil
                             if let original = quoted(m, after: i > 0 ? all[i - 1] : nil) {
-                                ThreadLink(original: original, reply: m, replies: replies[original.guid] ?? 0) { openThread(original) }
+                                ThreadLink(original: original, reply: m, leading: avatarInset(false), trailing: avatarInset(true), replies: replies[original.guid] ?? 0) { openThread(original) }
                                     .collapses(store.unsent.contains(m.guid) && next?.replyTo != m.replyTo)
                                     .frosts(under: Self.headerHeight)
                             }
@@ -362,14 +362,14 @@ struct ConversationView: View {
                                 .collapses(store.unsent.contains(m.guid))
                                 .transition(.asymmetric(insertion: .identity, removal: .scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity)))
                             if let count = replies[m.guid] {
-                                ThreadCount(count: count, mine: m.fromMe) { openThread(m) }
+                                ThreadCount(count: count, mine: m.fromMe, inset: avatarInset(m.fromMe)) { openThread(m) }
                                     .collapses(!store.unsent.isEmpty && all.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) })
                                     .transition(.line(from: m.fromMe ? 0.82 : 0.18))
                                     .frosts(under: Self.headerHeight)
                             }
                         }
                         if store.activity.typing {
-                            TypingDots(photo: store.photo(chat), name: store.name(chat)).padding(.bottom, Collapse.gap)
+                            TypingDots(showAvatar: avatarInset(false) > 0, photo: store.photo(chat), name: store.name(chat)).padding(.bottom, Collapse.gap)
                                 .transition(.asymmetric(insertion: .scale(scale: 0.5, anchor: UnitPoint(x: 0.1, y: 1)).combined(with: .opacity), removal: .opacity))
                         }
                         if let silenced { silencedNote(silenced).padding(.bottom, Collapse.gap) }
@@ -569,6 +569,10 @@ struct ConversationView: View {
         }
     }
 
+    private func avatarInset(_ mine: Bool) -> CGFloat {
+        store.appearance.showsAvatar(fromMe: mine, isGroup: chat.isGroup) ? 30 : 0
+    }
+
     /// Whether `m` ends its run of messages in the chat, where the picture goes. Their typing dots carry on
     /// the last run.
     private func showsAvatar(_ m: Message, before next: Message?) -> Bool {
@@ -637,7 +641,7 @@ struct ConversationView: View {
                     }
                     if let last = thread.last, last.id != told, let receipt = last.receipt, receipt.arrived {
                         Text(receipt.label).font(.caption2).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 34).padding(.top, -2)
+                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4 + avatarInset(true)).padding(.top, -2)
                             .modifier(Lift(from: starts[last.guid].map { ($0.top + (rows.byGuid[last.guid]?.height ?? 27) + Collapse.gap - 2, false) },
                                            pulled: 0, lifted: lifted))
                     }
@@ -1024,16 +1028,15 @@ struct MessageRow: View, Equatable {
         .onDisappear { pickingAny = false }
     }
 
-    private var avatar: some View {
-        Group {
+    @ViewBuilder private var avatar: some View {
+        if store.appearance.showsAvatar(fromMe: message.fromMe, isGroup: chat.isGroup) {
             if showAvatar {
                 let name = message.fromMe ? store.contacts.me?.name ?? "Me" : message.sender.map(store.contacts.name) ?? ""
                 Avatar(image: message.fromMe ? store.contacts.myPhoto : message.sender.flatMap(store.contacts.photo), name: name, size: 22)
             } else {
-                Color.clear  // keeps the indent; an empty Group takes no space
+                Color.clear.frame(width: 22, height: 22)  // align messages in the same run
             }
         }
-        .frame(width: 22, height: 22)
     }
 
     /// chat.db's tapbacks, theirs then mine, with mine swapped for the one on its way, if any.
@@ -1123,6 +1126,7 @@ private struct ForwardMenu: View {
 private struct ThreadLink: View {
     let original: Message
     let reply: Message
+    let leading, trailing: CGFloat
     let replies: Int
     let open: () -> Void
     @State private var quote = CGFloat(20)
@@ -1146,10 +1150,10 @@ private struct ThreadLink: View {
         }
         .buttonStyle(.plain).onHover { hovering = $0 }
         .accessibilityLabel("Reply to \(original.text.isEmpty ? "an attachment" : original.text). Open thread")
-        .padding(.horizontal, 30)  // the avatars' column
+        .padding(.leading, leading).padding(.trailing, trailing)
         .frame(maxWidth: .infinity, alignment: original.fromMe ? .trailing : .leading)
         .background {
-            Line(original: original.fromMe, reply: reply.fromMe, quote: quote, down: 20 + (reply.reactions.isEmpty ? 0 : 10))
+            Line(original: original.fromMe, reply: reply.fromMe, x: 12 + (sameSide && original.fromMe ? trailing : leading), quote: quote, down: 20 + (reply.reactions.isEmpty ? 0 : 10))
                 .stroke(.primary.opacity(0.16), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         }
         .padding(.top, 16)
@@ -1159,11 +1163,12 @@ private struct ThreadLink: View {
     /// the quote, so it never runs into a wide bubble.
     private struct Line: Shape {
         let original: Bool, reply: Bool
+        let x: CGFloat
         /// The quote's height, and how far below this the middle of the reply's first line is.
         let quote: CGFloat, down: CGFloat
 
         nonisolated func path(in rect: CGRect) -> Path {
-            let x: CGFloat = 42, reach: CGFloat = 20, turn: CGFloat = 10
+            let reach: CGFloat = 20, turn: CGFloat = 10
             var path = Path()
             if original == reply {
                 let side = original ? rect.maxX - x : x
@@ -1189,6 +1194,7 @@ private struct ThreadLink: View {
 /// "2 Replies" under the message they answer.
 private struct ThreadCount: View {
     let count: Int, mine: Bool
+    let inset: CGFloat
     let open: () -> Void
 
     static func label(_ count: Int) -> some View {
@@ -1198,20 +1204,21 @@ private struct ThreadCount: View {
     var body: some View {
         Button(action: open) { Self.label(count).contentShape(.rect) }
             .buttonStyle(.plain)
-            .padding(.horizontal, 30).padding(.top, -2)
+            .padding(mine ? .trailing : .leading, inset).padding(.top, -2)
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 }
 
 /// Messages' bubble while the other person types.
 private struct TypingDots: View {
+    let showAvatar: Bool
     let photo: NSImage?
     let name: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Avatar(image: photo, name: name, size: 22)
+            if showAvatar { Avatar(image: photo, name: name, size: 22) }
             Image(systemName: "ellipsis").font(.system(size: 22, weight: .bold)).foregroundStyle(.secondary)
                 .symbolEffect(.variableColor.iterative.dimInactiveLayers.nonReversing, options: .repeat(.continuous), isActive: !reduceMotion)
                 .frame(height: 7).padding(.horizontal, 11).padding(.vertical, 11)
