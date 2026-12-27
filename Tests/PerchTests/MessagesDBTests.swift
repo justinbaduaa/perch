@@ -140,6 +140,35 @@ import Testing
     #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .confirmed(nil))
     #expect(try await messages.messages(chat: 1).first?.mine == nil)
 
+    // Messages reuses the same incoming row for Mark as Unread, even after my reply.
+    let suite = "perch-read-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set([chats[0].guid: 8], forKey: "seen")
+    let store = Store(chats: chats, readDefaults: defaults)
+    #expect(!store.isUnread(chats[0]))
+    try write("""
+        UPDATE message SET is_read = 1 WHERE ROWID = 8;
+        INSERT INTO message (ROWID, guid, date, is_from_me) VALUES (16, 'reply', 16000, 1);
+        INSERT INTO chat_message_join VALUES (1, 16, 16000);
+        """)
+    store.refreshChats(try await messages.chats(), syncingReads: false)
+    #expect(!store.isUnread(store.chats[0]))
+    var visible = VisibleRead()
+    let opened = visible.update(store.chats[0], markedUnread: false)
+    #expect(!opened)
+    try write("UPDATE message SET is_read = 0 WHERE ROWID = 8")
+    store.refreshChats(try await messages.chats(), syncingReads: false)
+    #expect(store.isUnread(store.chats[0]))
+    let autoRead = visible.update(store.chats[0], markedUnread: false)
+    #expect(!autoRead)
+
+    // With sync on, even a read → unread cycle entirely between polls must show the ring.
+    defaults.set([chats[0].guid: 8], forKey: "seen")
+    let synced = Store(chats: chats, readDefaults: defaults)
+    synced.refreshChats(chats, syncingReads: true)
+    #expect(synced.isUnread(chats[0]))
+
     try write("""
         WITH RECURSIVE ids(n) AS (VALUES(3) UNION ALL SELECT n + 1 FROM ids WHERE n < 102)
         INSERT INTO chat (ROWID, guid) SELECT n, 'new-' || n FROM ids;
