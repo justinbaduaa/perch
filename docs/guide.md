@@ -9,7 +9,7 @@ The first launch walks you through setup. Perch needs two permissions to read an
 1. Click **Allow** next to Full Disk Access. System Settings opens with a small guide beside it. On macOS 27.2 or earlier, drag Perch from the guide into the list, or turn it on if it's already there. On macOS 27.3 or later, turn on Perch, choose **Bypass System Protections** and confirm. Perch picks up where you left off if macOS restarts it.
 2. Click **Allow** next to Messages and approve the macOS prompt. If you denied it earlier, the button opens System Settings, where you turn on Messages under Perch.
 
-Next come two optional ones, Contacts for names and photos, and Accessibility for reactions and replies. Newer versions of macOS call that second one Device Control and Data Access (27.0 to 27.2) or System & App Protection Override (27.3 and later). Then you try clicking a face, dragging a photo onto one and pressing the shortcut. Nothing is sent unless you send it, and Perch takes the practice photo back out when you move on. Perch asks for the microphone, notifications and screen recording the first time you use them. If you use CleanShot X, it handles screen capture.
+Next come two optional ones, Contacts for names and photos, and Accessibility for reactions, replies and marking chats read. Newer versions of macOS call that second one Device Control and Data Access (27.0 to 27.2) or System & App Protection Override (27.3 and later). Then you try clicking a face, dragging a photo onto one and pressing the shortcut. Perch takes the practice photo back out when you move on. Perch asks for the microphone, notifications and screen recording the first time you use them. If you use CleanShot X, it handles screen capture.
 
 ## Settings
 
@@ -41,6 +41,7 @@ To move Perch, hold **⌘** and drag the compact stack of avatars left or right 
 
 - Right-click an avatar or a chat in the list behind "•••" to change its menu bar visibility, mark it as read or unread, hide alerts or open it in Messages.
 - Avatars overlap in the menu bar, and the item is only as wide as that stack (86 pt with six slots). When the pointer is over them or the panel is open, they spread out side by side in a glass capsule floating over the menu bar, so nothing else in the menu bar moves. The hovered avatar's name and last activity show in a pill under it.
+- Turn on **Settings → Menu Bar → Mark as Read in Messages** to mark chats read when you open them in Perch. Read receipts are sent if you have them turned on. This is off by default and requires Accessibility. 
 - A ring marks an unread chat in the menu bar and chat list. The default color is blue.
 - Click "•••" to see all chats. Type to filter, use ↑ and ↓ to move through the results, and press Return to open the highlighted chat. Return opens the first match if you haven't moved the selection.
 - Clicking an avatar shows its name in a pill, which grows into the panel. Clicking another one slides the panel over; clicking the same one, or anywhere else, closes it.

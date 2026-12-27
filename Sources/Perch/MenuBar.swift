@@ -8,6 +8,7 @@ struct MenuBarSettings: Equatable {
     var limit = 5
     /// Off, only pinned chats show, and the other spots stay empty.
     var showsRecent = true
+    var markReadInMessages = false
     /// Pinned chats, by guid, in the order they were pinned.
     private(set) var pins: [String] = []
     private(set) var hidden: Set<String> = []
@@ -17,6 +18,7 @@ struct MenuBarSettings: Equatable {
         let limit = defaults.integer(forKey: "menuBarLimit")
         if limits.contains(limit) { settings.limit = limit }
         settings.showsRecent = !defaults.bool(forKey: "menuBarSelectedOnly")
+        settings.markReadInMessages = defaults.bool(forKey: "markReadInMessages")
         settings.pins = defaults.stringArray(forKey: "pins") ?? []
         settings.hidden = Set(defaults.stringArray(forKey: "menuBarHidden") ?? [])
         return settings
@@ -25,6 +27,7 @@ struct MenuBarSettings: Equatable {
     func save(to defaults: UserDefaults = .standard) {
         defaults.set(limit, forKey: "menuBarLimit")
         defaults.set(!showsRecent, forKey: "menuBarSelectedOnly")
+        defaults.set(markReadInMessages, forKey: "markReadInMessages")
         defaults.set(pins, forKey: "pins")
         defaults.set(Array(hidden), forKey: "menuBarHidden")
     }
@@ -89,6 +92,11 @@ struct MenuBarView: View {
                 Spacer()
                 Text("Up to \(bar.limit)").monospacedDigit()
                 Stepper("Most chats to show", value: $store.menuBar.limit.animation(motion), in: MenuBarSettings.limits).labelsHidden()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle("Mark as Read in Messages", isOn: $store.menuBar.markReadInMessages)
+                Text("When you view a chat in Perch. Requires \(Access.accessibility.title). Read receipts follow your Messages settings.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             search
             ScrollView {
