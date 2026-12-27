@@ -16,6 +16,23 @@ struct PerchAppearance: Codable, Equatable {
     var mode: Mode = .system
     var opacity = 0.3
     private var customRing: RingColor?
+    var showMyAvatar = true
+    var showDirectAvatar = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try values.decode(Mode.self, forKey: .mode)
+        opacity = try values.decode(Double.self, forKey: .opacity)
+        customRing = try values.decodeIfPresent(RingColor.self, forKey: .customRing)
+        showMyAvatar = try values.decodeIfPresent(Bool.self, forKey: .showMyAvatar) ?? true
+        showDirectAvatar = try values.decodeIfPresent(Bool.self, forKey: .showDirectAvatar) ?? true
+    }
+
+    func showsAvatar(fromMe: Bool, isGroup: Bool) -> Bool {
+        fromMe ? showMyAvatar : isGroup || showDirectAvatar
+    }
 
     /// Keep the linear components so saving a preset doesn't change its value on reload.
     private struct RingColor: Codable, Equatable {
@@ -127,7 +144,7 @@ struct AppearanceView: View {
     private static let presets: [Color] = [.blue, .teal, .green, .orange, .pink, .purple]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 7) {
             preview
             HStack(spacing: 16) {
                 ForEach(PerchAppearance.Mode.allCases, id: \.self) { modeCard($0) }
@@ -153,6 +170,11 @@ struct AppearanceView: View {
                 }
                 customColor
             }
+            VStack(alignment: .leading, spacing: 7) {
+                Toggle("Show my photo next to my messages", isOn: $appearance.showMyAvatar)
+                Toggle("Show the other person’s photo in one-on-one chats", isOn: $appearance.showDirectAvatar)
+            }
+            .padding(.top, 6)
             Spacer(minLength: 0)
             Button("Restore Defaults") { appearance = PerchAppearance() }
                 .disabled(appearance == PerchAppearance())
@@ -166,7 +188,7 @@ struct AppearanceView: View {
     private var preview: some View {
         ZStack(alignment: .topTrailing) {
             Sky()
-            chat.padding(.top, 44).padding(.trailing, 60)
+            chat.padding(.top, 40).padding(.trailing, 60)
             HStack(spacing: 5) {
                 Spacer()
                 ForEach(0..<5) { i in
@@ -186,7 +208,7 @@ struct AppearanceView: View {
             .padding(.horizontal, 14).frame(height: 36)
             .background(.black.opacity(scheme == .dark ? 0.28 : 0.12))
         }
-        .frame(height: 204, alignment: .top)
+        .frame(height: 180, alignment: .top)
         .clipShape(.rect(cornerRadius: 16))
         .accessibilityHidden(true).allowsHitTesting(false)  // the chat runs on under the mode pictures
     }
@@ -198,11 +220,17 @@ struct AppearanceView: View {
                 Text(Face.names[1]).fontWeight(.semibold)
             }
             .padding(.bottom, 4)
-            Text("Coffee at 10?").padding(.horizontal, 12).padding(.vertical, 7)
-                .background(.quaternary, in: .rect(cornerRadius: 15))
-            Text("Already in line. Oat latte?").foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Color.solidBlue, in: .rect(cornerRadius: 15))
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 8) {
+                if appearance.showDirectAvatar { Face(index: 1, size: 22) }
+                Text("Coffee at 10?").padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.quaternary, in: .rect(cornerRadius: 15))
+            }
+            HStack(spacing: 8) {
+                Text("Already in line. Oat latte?").foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Color.solidBlue, in: .rect(cornerRadius: 15))
+                if appearance.showMyAvatar { Face(index: 2, size: 22) }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
             Spacer(minLength: 0)
         }
         .padding(14)
