@@ -5,7 +5,7 @@
 # identical emoji could land on the other; the patch checks the messages around it.
 # Keep the changes local to Perch's build and let Perch verify the saved tapback.
 # perch-macros.patch only makes the build faster; its first lines say how.
-set -euo pipefail  # pipefail: a missing patch stops the build
+set -euo pipefail
 cd "$(dirname "$0")/.."
 export GIT_LFS_SKIP_SMUDGE=1
 swift package resolve --force-resolved-versions
@@ -20,10 +20,11 @@ git -C "$beeper" diff --exit-code --quiet HEAD -- Package.swift src/IMessage/Sou
     echo "Beeper sources already modified. Check for another Perch build." >&2
     exit 1
 }
+patches > /dev/null  # a missing patch stops here, before anything changes
 patches | git -C "$beeper" apply
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
-# Patching gives these files a new time, and the build then compiles Beeper again. The newest patch's time stands
-# for them instead: it moves only when a patch changes.
-files touch -r "$PWD/$(ls -t scripts/perch-*.patch | head -1)"
+# Patching gives these files a new time, and the build then compiles Beeper again. They get one made from the patches'
+# text instead, which changes only when that does. A patch's own time won't do: a copied one can keep an old time.
+files touch -t "$(date -r $(($(patches | cksum | cut -d' ' -f1) % 1700000000)) +%Y%m%d%H%M.%S)"
 swift "$@" --disable-automatic-resolution
