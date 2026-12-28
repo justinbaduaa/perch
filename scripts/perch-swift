@@ -11,9 +11,10 @@ export GIT_LFS_SKIP_SMUDGE=1
 swift package resolve --force-resolved-versions
 beeper=.build/checkouts/platform-imessage
 patches() { cat scripts/perch-tapback.patch scripts/perch-macros.patch; }
+files() { patches | git -C "$beeper" apply --numstat | cut -f3 | (cd "$beeper" && xargs "$@"); }
 restore() {
     patches | git -C "$beeper" apply -R
-    patches | git -C "$beeper" apply --numstat | cut -f3 | while read -r file; do chmod a-w "$beeper/$file"; done
+    files chmod a-w
 }
 git -C "$beeper" diff --exit-code --quiet HEAD -- Package.swift src/IMessage/Sources || {
     echo "Beeper sources already modified. Check for another Perch build." >&2
@@ -22,4 +23,7 @@ git -C "$beeper" diff --exit-code --quiet HEAD -- Package.swift src/IMessage/Sou
 patches | git -C "$beeper" apply
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
+# Patching gives these files a new time, and the build then compiles Beeper again. The newest patch's time stands
+# for them instead: it moves only when a patch changes.
+files touch -r "$PWD/$(ls -t scripts/perch-*.patch | head -1)"
 swift "$@" --disable-automatic-resolution
