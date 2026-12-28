@@ -93,12 +93,12 @@ struct Pending: Identifiable {
     }
     /// What `replaceMenuBar` replaced, until the next change or a relaunch.
     private(set) var menuBarUndo: MenuBarSettings?
-    /// The chat in the panel. Opening one reads it, as far as the bar's rings go.
+    /// The chat in the panel. Wait until the panel is visible before reading it.
     var panelChat: Chat? {
         didSet {
             if panelChat != nil { clearSearch() }
             openThread = [:]
-            markSeen(panelChat)
+            readVisibleChat()
             activity.follow(panelShown ? panelChat : nil)
             Task { await poll() }  // loads its thread now rather than at the next tick
         }
@@ -106,6 +106,7 @@ struct Pending: Identifiable {
     var panelShown = false {
         didSet {
             if !panelShown { clearSearch() }
+            readVisibleChat()
             activity.follow(panelShown ? panelChat : nil)
         }
     }
@@ -149,15 +150,20 @@ struct Pending: Identifiable {
     @ObservationIgnored private var nextPendingID: Int64 = -1
     /// The latest send. Each waits for the one before, so they go out in the order they were sent, as in Messages.
     @ObservationIgnored private var lastSend: Task<Bool, Never>?
+    private let readDefaults: UserDefaults
     /// Chat guid to the newest unread row opened in Perch, so the bar rings only what came after.
-    private var seen = UserDefaults.standard.dictionary(forKey: "seen") as? [String: Int] ?? [:]
+    private var seen: [String: Int]
     /// Chat guids marked unread from Perch, ringed until opened.
-    private var markedUnread = Set(UserDefaults.standard.stringArray(forKey: "markedUnread") ?? [])
+    private var markedUnread: Set<String>
     /// Messages' Hide Alerts list, as of the last poll, and what Perch has set since.
     private var mutedKeys: Set<String> = []
     private var mutedOverride: [String: Bool] = [:]
 
-    init(chats: [Chat] = [], menuBar: MenuBarSettings = .load(), activity: Activity = Activity()) {
+    init(chats: [Chat] = [], menuBar: MenuBarSettings = .load(), activity: Activity = Activity(),
+         readDefaults: UserDefaults = .standard) {
+        self.readDefaults = readDefaults
+        seen = readDefaults.dictionary(forKey: "seen") as? [String: Int] ?? [:]
+        markedUnread = Set(readDefaults.stringArray(forKey: "markedUnread") ?? [])
         self.activity = activity
         self.chats = chats
         self.menuBar = menuBar
@@ -203,9 +209,47 @@ struct Pending: Identifiable {
         menuBarUndo = old
     }
 
-    /// Something they sent that I haven't opened in Perch or answered, or a chat I marked unread.
+    /// A local dismissal only applies until Messages reads that row. Mark as Unread can reuse its ID.
+    func refreshChats(_ updated: [Chat], syncingReads: Bool) {
+        chats = updated
+        var remaining = seen
+        var pendingUnread = markedUnread
+        for chat in updated {
+            // When syncing, trust the snapshot even if read → unread happened between polls.
+            let confirmedUnread = chat.unread != nil && pendingUnread.remove(chat.guid) != nil
+            if syncingReads || chat.unread == nil || confirmedUnread {
+                remaining[chat.guid] = nil
+            }
+        }
+        if remaining != seen {
+            seen = remaining
+            readDefaults.set(seen, forKey: "seen")
+        }
+        if pendingUnread != markedUnread {
+            markedUnread = pendingUnread
+            readDefaults.set(Array(markedUnread), forKey: "markedUnread")
+        }
+    }
+
     func isUnread(_ chat: Chat) -> Bool {
         markedUnread.contains(chat.guid) || chat.unread.map { $0 > seen[chat.guid] ?? 0 } ?? false
+    }
+
+    @ObservationIgnored private var visibleRead = VisibleRead()
+
+    private var syncReads: Bool { menuBar.markReadInMessages && AXIsProcessTrusted() }
+
+    private func readVisibleChat() {
+        guard panelShown, let id = panelChat?.id, threads[id] != nil,
+              let chat = chats.first(where: { $0.id == id }) else {
+            visibleRead = VisibleRead()
+            return
+        }
+        guard visibleRead.update(chat, markedUnread: markedUnread.contains(chat.guid)) else { return }
+        markSeen(chat)
+        // Automatic reads shouldn't prompt for optional access or interrupt a chat with an alert.
+        guard syncReads else { return }
+        Task { try? await HiddenMessages.setRead(true, chat: chat.guid) }
     }
 
     private func markSeen(_ chat: Chat?) {
@@ -215,8 +259,8 @@ struct Pending: Identifiable {
         guard markedUnread.contains(chat.guid) || seen[chat.guid] != row else { return }
         markedUnread.remove(chat.guid)
         seen[chat.guid] = row
-        UserDefaults.standard.set(seen, forKey: "seen")
-        UserDefaults.standard.set(Array(markedUnread), forKey: "markedUnread")
+        readDefaults.set(seen, forKey: "seen")
+        readDefaults.set(Array(markedUnread), forKey: "markedUnread")
     }
 
     /// Mark as Read or Unread, here and in Messages.
@@ -225,7 +269,7 @@ struct Pending: Identifiable {
             markSeen(chat)
         } else {
             markedUnread.insert(chat.guid)
-            UserDefaults.standard.set(Array(markedUnread), forKey: "markedUnread")
+            readDefaults.set(Array(markedUnread), forKey: "markedUnread")
         }
         inMessages { try await HiddenMessages.setRead(read, chat: chat.guid) } undo: {}
     }
@@ -588,7 +632,7 @@ struct Pending: Identifiable {
             readError = nil
             if mark != lastMark {
                 let saved = menuBar.pins + menuBar.hidden
-                chats = try await db.chats(including: saved)
+                refreshChats(try await db.chats(including: saved), syncingReads: syncReads)
                 recentEmoji = HiddenMessages.recentEmoji()
                 lastMark = mark  // only once loaded, so a failed load tries again next tick
             }
@@ -613,7 +657,7 @@ struct Pending: Identifiable {
                 reactions.reconcile(thread)
             }
             if panelShown {
-                markSeen(panelChat)  // arrived while open, so read
+                readVisibleChat()
                 activity.follow(panelChat)
             }
         } catch {
@@ -628,4 +672,20 @@ extension Error {
     /// What to show for a failure: Perch's own errors read as sentences; platform-imessage's read like log lines (it logs
     /// them itself).
     var sentence: String { (self as? LocalizedError)?.errorDescription ?? "Messages didn't respond. Try again." }
+}
+
+/// Messages can take several polls to clear an unread row. Retry on reopening, not on every poll.
+struct VisibleRead {
+    private var id: Chat.ID?
+    private var row: Int64?
+
+    mutating func update(_ chat: Chat, markedUnread: Bool) -> Bool {
+        let opening = id != chat.id
+        defer {
+            id = chat.id
+            row = chat.latestIncoming ?? chat.unread
+        }
+        if opening { return markedUnread || chat.unread != nil }
+        return chat.unread != nil && chat.unread != row
+    }
 }

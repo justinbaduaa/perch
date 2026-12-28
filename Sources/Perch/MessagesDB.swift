@@ -12,7 +12,8 @@ nonisolated struct Chat: Identifiable, Hashable {
     /// What Messages' Hide Alerts list calls a group chat. A 1:1 chat goes by its identifier there.
     var groupID: String?
     var lastActive = Date.distantPast
-    /// ROWID of their newest unread message, unless I've written since, which means I read it.
+    /// Keep the incoming row even when read so a manual unread isn't mistaken for a new arrival.
+    var latestIncoming: Int64?
     var unread: Int64?
     /// A group's own picture, set in Messages.
     var photo: URL?
@@ -126,8 +127,7 @@ actor MessagesDB {
         return version
     }
 
-    /// Most recently active conversations first. Unread rows are found once through Messages' unread index, and my
-    /// newest by walking each chat back from its end: a MAX over each chat's messages took 250 ms on 300k messages.
+    /// Use Messages' read flag on the latest incoming message, even if I replied after it.
     func chats(including saved: [String] = []) throws -> [Chat] {
         // Keep chosen chats and the controls to unhide older threads past the recent 100.
         let guids = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
@@ -140,29 +140,27 @@ actor MessagesDB {
               SELECT a.id, c.guid, c.chat_identifier, c.display_name, c.group_id, a.last
               FROM activity a JOIN chat c ON c.ROWID = a.id
               WHERE a.id IN (SELECT id FROM activity ORDER BY last DESC, id DESC LIMIT 100)
-                OR c.guid IN (SELECT value FROM json_each(?))),
-            unread AS MATERIALIZED (
-              SELECT j.chat_id, MAX(m.ROWID) AS row FROM message m CROSS JOIN chat_message_join j
-              WHERE j.message_id = m.ROWID AND m.is_from_me = 0 AND m.is_read = 0
-                AND m.item_type = 0 AND m.associated_message_type = 0
-              GROUP BY j.chat_id)
-            SELECT id, guid, chat_identifier, display_name,
+                OR c.guid IN (SELECT value FROM json_each(?)))
+            SELECT top.id, top.guid, chat_identifier, display_name,
               (SELECT group_concat(h.id, ',') FROM chat_handle_join j
                  JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = top.id),
-              last, group_id, unread.row,
-              (SELECT j.message_id FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
-                 WHERE j.chat_id = top.id AND m.is_from_me = 1 ORDER BY j.message_id DESC LIMIT 1),
+              last, group_id, incoming.ROWID, incoming.is_read,
               (SELECT properties FROM chat WHERE ROWID = top.id)
-            FROM top LEFT JOIN unread ON unread.chat_id = top.id ORDER BY last DESC, id DESC
+            FROM top LEFT JOIN message incoming ON incoming.ROWID = (
+              SELECT j.message_id FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
+              WHERE j.chat_id = top.id AND m.is_from_me = 0
+                AND m.item_type = 0 AND m.associated_message_type = 0
+              ORDER BY j.message_date DESC, j.message_id DESC LIMIT 1)
+            ORDER BY last DESC, top.id DESC
             """, guids) { r in
-            let unread = r.int(7), mine = r.int(8)  // 0 when there is none
+            let incoming = r.int(7) == 0 ? nil : r.int(7)
             out.append(Chat(
                 id: r.int(0), guid: r.text(1) ?? "", identifier: r.text(2) ?? "",
                 groupName: r.text(3).flatMap { $0.isEmpty ? nil : $0 },
                 handles: r.text(4)?.split(separator: ",").map(String.init) ?? [],
                 groupID: r.text(6),
                 lastActive: appleDate(r.int(5)),
-                unread: unread > mine ? unread : nil))
+                latestIncoming: incoming, unread: r.int(8) == 0 ? incoming : nil))
             // A group's picture is an attachment, named by `groupPhotoGuid` in the chat's properties plist.
             if out[out.count - 1].isGroup, let data = r.data(9),
                let properties = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],

@@ -14,6 +14,8 @@ private let chats = (1...12).map { i in
     defaults.set(["chat-7", "chat-3"], forKey: "pins")
     defaults.set(100, forKey: "menuBarLimit")
     var bar = MenuBarSettings.load(from: defaults)
+    #expect(!bar.markReadInMessages)
+    bar.markReadInMessages = true
     #expect(bar.visible(in: chats, recording: nil).map(\.id) == [7, 3, 1, 2, 4])
     bar.limit = 1
     #expect(bar.visible(in: chats, recording: 3).map(\.id) == [3])
@@ -84,4 +86,24 @@ private let chats = (1...12).map { i in
     #expect(MessageBoxLayout.lines("hi", width: 100) == 1)
     #expect(MessageBoxLayout.lines("hi\n", width: 100) == 2)
     #expect(MessageBoxLayout.lines("cause like it should work in theory", width: 160) == 2)
+}
+
+@Test func visibleChatReadsOncePerArrivalAndRetriesOnReopen() {
+    var read = VisibleRead()
+    var chat = Chat(id: 1, guid: "a", identifier: "a", groupName: nil, handles: [])
+    func update(markedUnread: Bool = false) -> Bool { read.update(chat, markedUnread: markedUnread) }
+    #expect(!update())
+    chat.unread = 42
+    #expect(update())
+    #expect(!update())
+    chat.unread = 43
+    #expect(update())
+    read = VisibleRead()
+    #expect(update())
+    chat.unread = nil
+    #expect(!update())
+    // Mark as Unread should stick until we leave and open the chat again.
+    #expect(!update(markedUnread: true))
+    read = VisibleRead()
+    #expect(update(markedUnread: true))
 }
