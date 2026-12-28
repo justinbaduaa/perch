@@ -970,7 +970,7 @@ struct MessageRow: View, Equatable {
                         .animation(.smooth(duration: 0.3), value: store.unsent.contains(message.guid))
                 }
             }
-            .contextMenu { if !isPending { menu.labelStyle(.titleAndIcon) } }
+            .contextMenu { if !isPending { RowMenu(row: self).labelStyle(.titleAndIcon) } }
             .task(id: change?.id) {
                 slow = false
                 guard change != nil, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
@@ -1079,7 +1079,7 @@ struct MessageRow: View, Equatable {
         return theirs.map { ($0, false) } + (mine.map { [($0, true)] } ?? [])
     }
 
-    @ViewBuilder private var menu: some View {
+    @ViewBuilder fileprivate var menu: some View {
         let urls = message.attachments.map(\.url)
         // The double-click picker's two rows. The Mac's emoji picker needs a text field to type into and a menu can't hold
         // one, so this smiley opens the double-click picker unseen, with the emoji picker already up.
@@ -1132,6 +1132,12 @@ struct MessageRow: View, Equatable {
     private func remind(at date: Date) {
         Task { await store.remind(message, in: chat, at: date) }
     }
+}
+
+/// A view of its own, so it's made on a right click, not for every row as a chat opens.
+private struct RowMenu: View {
+    let row: MessageRow
+    var body: some View { row.menu }
 }
 
 /// A view of its own, so only it redraws when the chat list changes, not every row whose menu holds it.
