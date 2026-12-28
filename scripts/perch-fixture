@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Writes a demo chat.db with the tables and columns Perch reads.
+
+    ./scripts/perch-fixture [path]        # default: build/fixture/chat.db
+    PERCH_DB=build/fixture/chat.db ./scripts/perch-dev
+"""
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+root = Path(__file__).resolve().parent.parent
+out = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "build/fixture/chat.db"
+out.parent.mkdir(parents=True, exist_ok=True)
+if out.exists():
+    out.unlink()
+
+# chat.db dates are nanoseconds since 2001-01-01.
+now = time.time() - 978307200
+def ago(seconds: int) -> int:
+    return int((now - seconds) * 1e9)
+
+lake = str(root / "Faces/Lake.jpg")
+db = sqlite3.connect(out)
+db.executescript("""
+    CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+    CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, chat_identifier TEXT, display_name TEXT, group_id TEXT,
+      properties BLOB);
+    CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+    CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER,
+      date INTEGER, is_from_me INTEGER, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0,
+      associated_message_guid TEXT, associated_message_emoji TEXT, is_read INTEGER DEFAULT 0,
+      thread_originator_guid TEXT, balloon_bundle_id TEXT, payload_data BLOB, is_sent INTEGER DEFAULT 0,
+      is_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0, error INTEGER DEFAULT 0,
+      date_edited INTEGER DEFAULT 0, service TEXT DEFAULT 'iMessage', message_summary_info BLOB,
+      was_delivered_quietly INTEGER DEFAULT 0, did_notify_recipient INTEGER DEFAULT 0);
+    CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER);
+    CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT, mime_type TEXT, guid TEXT);
+    CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+""")
+
+handles = [(1, "+15551234567"), (2, "+15557654321"), (3, "+15559876543")]
+chats = [
+    (1, "iMessage;-;+15551234567", "+15551234567", None, None),
+    (2, "iMessage;+;chat-fixture-team", "chat-fixture-team", "Team", "team-fixture"),
+    (3, "iMessage;-;+15557654321", "+15557654321", None, None),
+]
+members = [(1, 1), (2, 1), (2, 2), (2, 3), (3, 2)]
+
+# (rowid, chat, guid, handle, seconds ago, from me, text, columns)
+messages = [
+    (1, 1, "guid-1", 1, 3600, 1, "Morning! Still on for coffee?",
+     dict(is_sent=1, is_delivered=1, date_read=ago(3500), is_read=1)),
+    (2, 1, "guid-2", 1, 600, 0, "Yes, 10?", dict(is_read=0)),
+    (3, 1, "guid-3", 1, 700, 0, None,
+     dict(associated_message_type=2000, associated_message_guid="p:0/guid-1")),
+
+    (4, 2, "guid-4", 2, 7200, 0, "Who's bringing snacks?", dict(is_read=1)),
+    (5, 2, "guid-5", 0, 7000, 1, "I'll grab fruit.",
+     dict(is_sent=1, is_delivered=1, date_read=ago(6900))),
+    (6, 2, "guid-6", 3, 6800, 0, "Perfect, see everyone at 10.",
+     dict(is_read=1, thread_originator_guid="guid-4")),
+    (7, 2, "guid-7", 0, 6700, 1, None,
+     dict(associated_message_type=2003, associated_message_guid="p:0/guid-6",
+          is_sent=1, is_delivered=1, date_read=ago(6600))),
+
+    (9, 3, "guid-9", 2, 90000, 0, "Found this trail for Saturday.", dict(is_read=1)),
+    (10, 3, "guid-10", 2, 89000, 0, None, dict(is_read=1)),
+    (11, 3, "guid-11", 0, 88000, 1, "Looks great, count me in.",
+     dict(is_sent=1, is_delivered=1, date_read=ago(87000))),
+]
+
+db.executemany("INSERT INTO handle VALUES (?, ?)", handles)
+db.executemany("INSERT INTO chat VALUES (?, ?, ?, ?, ?, NULL)", chats)
+db.executemany("INSERT INTO chat_handle_join VALUES (?, ?)", members)
+for rowid, chat, guid, handle, seconds, mine, text, extra in messages:
+    date = ago(seconds)
+    values = dict(ROWID=rowid, guid=guid, text=text, handle_id=handle, date=date,
+                  is_from_me=mine, **extra)
+    cols = ", ".join(values)
+    db.execute(f"INSERT INTO message ({cols}) VALUES ({', '.join('?' for _ in values)})", list(values.values()))
+    db.execute("INSERT INTO chat_message_join VALUES (?, ?, ?)", (chat, rowid, date))
+
+db.execute("INSERT INTO attachment VALUES (1, ?, 'image/jpeg', 'fixture-lake')", (lake,))
+db.execute("INSERT INTO message_attachment_join VALUES (10, 1)")
+db.commit()
+db.close()
+print(out)
