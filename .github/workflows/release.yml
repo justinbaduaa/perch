@@ -1,6 +1,6 @@
-# Pushing a tag like v0.3 builds Perch, runs the tests and publishes Perch.dmg (for people) and Perch.zip (for the
-# in-app updater) as that release. The newest is always
-# at https://github.com/justinbaduaa/perch/releases/latest/download/Perch.dmg
+# Pushing a tag like v0.3 runs the tests and compiles Perch at the same time, on two machines. When both succeed, a
+# third signs it and publishes Perch.dmg (for people) and Perch.zip (for the in-app updater) as that release. The newest
+# is always at https://github.com/justinbaduaa/perch/releases/latest/download/Perch.dmg
 name: Release
 on:
   push:
@@ -12,26 +12,66 @@ on:
         required: true
         type: string
 permissions:
-  contents: write
+  contents: read
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  GIT_LFS_SKIP_SMUDGE: "1"  # platform-imessage's LFS files are Node binaries Perch doesn't use
 jobs:
-  release:
+  test:
     runs-on: xcode-27
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      GIT_LFS_SKIP_SMUDGE: "1"  # platform-imessage's LFS files are Node binaries Perch doesn't use
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     steps:
-      - name: Validate the requested tag
+      - &validate
+        name: Validate the requested tag
         if: github.event_name == 'workflow_dispatch'
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+([.][0-9]+)+$ ]]'
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
+        id: source
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
-      - name: Use the newest Xcode
+      - &xcode
+        name: Use the newest Xcode
         run: |
           sudo xcode-select -s "$(printf "%s\n" /Applications/Xcode_27*.app | sort -V | tail -1)"
           swift --version
       - run: ./scripts/perch-swift test
-      - name: Build
+  build:
+    runs-on: xcode-27
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - *validate
+      - *checkout
+      - *xcode
+      - run: ./scripts/perch-swift build -c release
+      # What build.sh packs. A tar, because artifacts drop the executable bit.
+      - run: tar -cf perch.tar .build/release/Perch .build/release/*.bundle .build/checkouts/*/license*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: perch
+          path: perch.tar
+  # Skipped unless both jobs above succeed, so keep any `if` off it. It never runs code from Perch's dependencies: it's
+  # the only one with the certificate and with write access.
+  release:
+    needs: [test, build]
+    runs-on: xcode-27
+    permissions:
+      contents: write
+    steps:
+      - name: Check that the tests ran on the commit that was built
+        env:
+          TESTED: ${{ needs.test.outputs.commit }}
+          BUILT: ${{ needs.build.outputs.commit }}
+        run: '[[ -n "$BUILT" && "$BUILT" == "$TESTED" ]]'
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: perch
+      - name: Pack and sign
         env:
           P12: ${{ secrets.PERCH_P12 }}
         run: |
@@ -41,6 +81,9 @@ jobs:
           test -s "$PERCH_P12"
           plutil -replace CFBundleShortVersionString -string "${RELEASE_TAG#v}" Info.plist
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" Info.plist
+          # The build job already compiled it, so build.sh only packs and signs. Older tags rebuild the same way.
+          tar -xf perch.tar
+          printf '#!/bin/sh\n' > scripts/perch-swift
           ./build.sh
       - name: Publish
         env:
