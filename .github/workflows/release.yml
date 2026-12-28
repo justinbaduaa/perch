@@ -85,6 +85,8 @@ jobs:
           tar -xf perch.tar
           printf '#!/bin/sh\n' > scripts/perch-swift
           ./build.sh
+      - name: Check the signature the way installed copies do before they update
+        run: codesign --verify --strict --all-architectures -R '=identifier "com.justinbadua.perch" and certificate leaf = H"589a75b02294fbd8f9da074c4662b129fd356f98"' build/Perch.app
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
