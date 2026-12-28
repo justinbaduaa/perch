@@ -71,6 +71,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: perch
+      # Only the build, and no links: a build.sh of its own in there would run next to the certificate, and a link could
+      # put any file of this machine in the app.
+      - name: Unpack the build
+        run: tar -xf perch.tar .build && test -z "$(find .build -type l)"
       - name: Pack and sign
         env:
           P12: ${{ secrets.PERCH_P12 }}
@@ -82,11 +86,12 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "${RELEASE_TAG#v}" Info.plist
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" Info.plist
           # The build job already compiled it, so build.sh only packs and signs. Older tags rebuild the same way.
-          tar -xf perch.tar
           printf '#!/bin/sh\n' > scripts/perch-swift
           ./build.sh
-      - name: Check the signature the way installed copies do before they update
-        run: codesign --verify --strict --all-architectures -R '=identifier "com.justinbadua.perch" and certificate leaf = H"589a75b02294fbd8f9da074c4662b129fd356f98"' build/Perch.app
+      - name: Check the signature of what installed copies download, the way they do before they update
+        run: |
+          ditto -x -k build/Perch.zip "$RUNNER_TEMP/update"
+          codesign --verify --strict --all-architectures -R '=identifier "com.justinbadua.perch" and certificate leaf = H"589a75b02294fbd8f9da074c4662b129fd356f98"' "$RUNNER_TEMP/update/Perch.app"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
