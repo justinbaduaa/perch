@@ -1,0 +1,341 @@
+Beeper builds jsonObject and init for 23 structs with a Swift macro. The macro needs swift-syntax, which takes
+longer to compile than everything else in Perch together, and none of it ends up in the app. Here is the code the
+compiler gets from that macro, so swift-syntax isn't built. To redo it for another version of platform-imessage:
+swiftc -typecheck -Xfrontend -dump-macro-expansions -load-plugin-executable <PlatformSDKMacros>#PlatformSDKMacros
+diff --git a/Package.swift b/Package.swift
+index dd6db9fc..1ae4a5a3 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -88,7 +88,4 @@ var targets: [Target] = [
+     .target(
+         name: "PlatformSDK",
+-        dependencies: [
+-            "PlatformSDKMacros",
+-        ],
+         path: "src/IMessage/Sources/PlatformSDK",
+         exclude: ["readme.md"]
+diff --git a/src/IMessage/Sources/PlatformSDK/ActivityStatus.swift b/src/IMessage/Sources/PlatformSDK/ActivityStatus.swift
+index 78f71e45..540bd76c 100644
+--- a/src/IMessage/Sources/PlatformSDK/ActivityStatus.swift
++++ b/src/IMessage/Sources/PlatformSDK/ActivityStatus.swift
+@@ -25,5 +25,4 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct UserPresence: JSONObjectConvertible {
+         public let userID: UserID
+@@ -32,4 +31,7 @@ extension PlatformSDK {
+         public let lastActive: Timestamp?
+         public let durationMs: Int?
++
++        public var jsonObject: JSONObject { compactDictionary(["userID": PlatformSDKJSONEncoding.encode(userID), "status": PlatformSDKJSONEncoding.encode(status), "customStatus": PlatformSDKJSONEncoding.encode(customStatus), "lastActive": PlatformSDKJSONEncoding.encode(lastActive), "durationMs": PlatformSDKJSONEncoding.encode(durationMs)]) }
++        public init(userID: UserID, status: UserPresenceStatus, customStatus: String? = nil, lastActive: Timestamp? = nil, durationMs: Int? = nil) { self.userID = userID; self.status = status; self.customStatus = customStatus; self.lastActive = lastActive; self.durationMs = durationMs }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/JSON.swift b/src/IMessage/Sources/PlatformSDK/JSON.swift
+index 63457d9b..4bfe30ed 100644
+--- a/src/IMessage/Sources/PlatformSDK/JSON.swift
++++ b/src/IMessage/Sources/PlatformSDK/JSON.swift
+@@ -30,7 +30,4 @@ public extension PlatformSDK.JSONObjectConvertible {
+ }
+ 
+-@attached(member, names: named(init), named(jsonObject))
+-public macro PlatformSDKJSONObject() = #externalMacro(module: "PlatformSDKMacros", type: "PlatformSDKJSONObjectMacro")
+-
+ enum PlatformSDKJSONEncoding {
+     static func encode(_ value: Any?) -> Any? {
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDK.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDK.swift
+index f4a6baeb..d24773aa 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDK.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDK.swift
+@@ -14,11 +14,12 @@ public enum PlatformSDK {
+ 
+ extension PlatformSDK {
+-    @PlatformSDKJSONObject
+     public struct Paginated<Item: JSONObjectConvertible>: JSONObjectConvertible {
+         public let items: [Item]
+         public let hasMore: Bool
++
++        public var jsonObject: JSONObject { compactDictionary(["items": PlatformSDKJSONEncoding.encode(items), "hasMore": PlatformSDKJSONEncoding.encode(hasMore)]) }
++        public init(items: [Item], hasMore: Bool) { self.items = items; self.hasMore = hasMore }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct PaginatedWithCursors<Item: JSONObjectConvertible>: JSONObjectConvertible {
+         public let items: [Item]
+@@ -26,4 +27,7 @@ extension PlatformSDK {
+         public let oldestCursor: String?
+         public let newestCursor: String?
++
++        public var jsonObject: JSONObject { compactDictionary(["items": PlatformSDKJSONEncoding.encode(items), "hasMore": PlatformSDKJSONEncoding.encode(hasMore), "oldestCursor": PlatformSDKJSONEncoding.encode(oldestCursor), "newestCursor": PlatformSDKJSONEncoding.encode(newestCursor)]) }
++        public init(items: [Item], hasMore: Bool, oldestCursor: String? = nil, newestCursor: String? = nil) { self.items = items; self.hasMore = hasMore; self.oldestCursor = oldestCursor; self.newestCursor = newestCursor }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKAttachment.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKAttachment.swift
+index ad8feda2..793784ce 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKAttachment.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKAttachment.swift
+@@ -9,11 +9,12 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct Size: JSONObjectConvertible, Sendable {
+         public let width: Double
+         public let height: Double
++
++        public var jsonObject: JSONObject { compactDictionary(["width": PlatformSDKJSONEncoding.encode(width), "height": PlatformSDKJSONEncoding.encode(height)]) }
++        public init(width: Double, height: Double) { self.width = width; self.height = height }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct Attachment: JSONObjectConvertible {
+         public let id: AttachmentID
+@@ -32,4 +33,7 @@ extension PlatformSDK {
+         public let data: Any?
+         public let extra: Any?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "type": PlatformSDKJSONEncoding.encode(type), "size": PlatformSDKJSONEncoding.encode(size), "posterImg": PlatformSDKJSONEncoding.encode(posterImg), "mimeType": PlatformSDKJSONEncoding.encode(mimeType), "fileName": PlatformSDKJSONEncoding.encode(fileName), "fileSize": PlatformSDKJSONEncoding.encode(fileSize), "loading": PlatformSDKJSONEncoding.encode(loading), "isGif": PlatformSDKJSONEncoding.encode(isGif), "isSticker": PlatformSDKJSONEncoding.encode(isSticker), "isVoiceNote": PlatformSDKJSONEncoding.encode(isVoiceNote), "playStatus": PlatformSDKJSONEncoding.encode(playStatus), "srcURL": PlatformSDKJSONEncoding.encode(srcURL), "data": PlatformSDKJSONEncoding.encode(data), "extra": PlatformSDKJSONEncoding.encode(extra)]) }
++        public init(id: AttachmentID, type: AttachmentType, size: Size? = nil, posterImg: String? = nil, mimeType: String? = nil, fileName: String? = nil, fileSize: Int64? = nil, loading: Bool? = nil, isGif: Bool? = nil, isSticker: Bool? = nil, isVoiceNote: Bool? = nil, playStatus: String? = nil, srcURL: String? = nil, data: Any? = nil, extra: Any? = nil) { self.id = id; self.type = type; self.size = size; self.posterImg = posterImg; self.mimeType = mimeType; self.fileName = fileName; self.fileSize = fileSize; self.loading = loading; self.isGif = isGif; self.isSticker = isSticker; self.isVoiceNote = isVoiceNote; self.playStatus = playStatus; self.srcURL = srcURL; self.data = data; self.extra = extra }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKMessage.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKMessage.swift
+index 17a4c0d8..1cb88aa9 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKMessage.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKMessage.swift
+@@ -2,5 +2,4 @@ import Foundation
+ 
+ extension PlatformSDK {
+-    @PlatformSDKJSONObject
+     public struct MessageEdit: JSONObjectConvertible {
+         public let timestamp: Timestamp?
+@@ -38,11 +37,16 @@ extension PlatformSDK {
+         public let cursor: String?
+         public let extra: Any?
++
++        public var jsonObject: JSONObject { compactDictionary(["timestamp": PlatformSDKJSONEncoding.encode(timestamp), "id": PlatformSDKJSONEncoding.encode(id), "editedTimestamp": PlatformSDKJSONEncoding.encode(editedTimestamp), "expiresInSeconds": PlatformSDKJSONEncoding.encode(expiresInSeconds), "forwardedCount": PlatformSDKJSONEncoding.encode(forwardedCount), "forwardedFrom": PlatformSDKJSONEncoding.encode(forwardedFrom), "text": PlatformSDKJSONEncoding.encode(text), "textAttributes": PlatformSDKJSONEncoding.encode(textAttributes), "textHeading": PlatformSDKJSONEncoding.encode(textHeading), "textFooter": PlatformSDKJSONEncoding.encode(textFooter), "attachments": PlatformSDKJSONEncoding.encode(attachments), "tweets": PlatformSDKJSONEncoding.encode(tweets), "links": PlatformSDKJSONEncoding.encode(links), "iframeURL": PlatformSDKJSONEncoding.encode(iframeURL), "reactions": PlatformSDKJSONEncoding.encode(reactions), "seen": PlatformSDKJSONEncoding.encode(seen), "isDelivered": PlatformSDKJSONEncoding.encode(isDelivered), "isHidden": PlatformSDKJSONEncoding.encode(isHidden), "isSender": PlatformSDKJSONEncoding.encode(isSender), "isAction": PlatformSDKJSONEncoding.encode(isAction), "isDeleted": PlatformSDKJSONEncoding.encode(isDeleted), "isErrored": PlatformSDKJSONEncoding.encode(isErrored), "parseTemplate": PlatformSDKJSONEncoding.encode(parseTemplate), "linkedMessageThreadID": PlatformSDKJSONEncoding.encode(linkedMessageThreadID), "linkedMessageID": PlatformSDKJSONEncoding.encode(linkedMessageID), "linkedMessage": PlatformSDKJSONEncoding.encode(linkedMessage), "action": PlatformSDKJSONEncoding.encode(action), "buttons": PlatformSDKJSONEncoding.encode(buttons), "behavior": PlatformSDKJSONEncoding.encode(behavior), "accountID": PlatformSDKJSONEncoding.encode(accountID), "threadID": PlatformSDKJSONEncoding.encode(threadID), "sortKey": PlatformSDKJSONEncoding.encode(sortKey), "cursor": PlatformSDKJSONEncoding.encode(cursor), "extra": PlatformSDKJSONEncoding.encode(extra)]) }
++        public init(timestamp: Timestamp? = nil, id: MessageID? = nil, editedTimestamp: Timestamp? = nil, expiresInSeconds: Int? = nil, forwardedCount: Int? = nil, forwardedFrom: JSONObject? = nil, text: String? = nil, textAttributes: TextAttributes? = nil, textHeading: String? = nil, textFooter: String? = nil, attachments: [Attachment]? = nil, tweets: [Tweet]? = nil, links: [MessageLink]? = nil, iframeURL: String? = nil, reactions: [MessageReaction]? = nil, seen: MessageSeen? = nil, isDelivered: Bool? = nil, isHidden: Bool? = nil, isSender: Bool? = nil, isAction: Bool? = nil, isDeleted: Bool? = nil, isErrored: Bool? = nil, parseTemplate: Bool? = nil, linkedMessageThreadID: ThreadID? = nil, linkedMessageID: MessageID? = nil, linkedMessage: MessagePreview? = nil, action: MessageAction? = nil, buttons: [MessageButton]? = nil, behavior: MessageBehavior? = nil, accountID: String? = nil, threadID: ThreadID? = nil, sortKey: Any? = nil, cursor: String? = nil, extra: Any? = nil) { self.timestamp = timestamp; self.id = id; self.editedTimestamp = editedTimestamp; self.expiresInSeconds = expiresInSeconds; self.forwardedCount = forwardedCount; self.forwardedFrom = forwardedFrom; self.text = text; self.textAttributes = textAttributes; self.textHeading = textHeading; self.textFooter = textFooter; self.attachments = attachments; self.tweets = tweets; self.links = links; self.iframeURL = iframeURL; self.reactions = reactions; self.seen = seen; self.isDelivered = isDelivered; self.isHidden = isHidden; self.isSender = isSender; self.isAction = isAction; self.isDeleted = isDeleted; self.isErrored = isErrored; self.parseTemplate = parseTemplate; self.linkedMessageThreadID = linkedMessageThreadID; self.linkedMessageID = linkedMessageID; self.linkedMessage = linkedMessage; self.action = action; self.buttons = buttons; self.behavior = behavior; self.accountID = accountID; self.threadID = threadID; self.sortKey = sortKey; self.cursor = cursor; self.extra = extra }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct SendStatus: JSONObjectConvertible {
+         public let status: SendStatusKind
+         public let reason: String
+         public let ts: Timestamp
++
++        public var jsonObject: JSONObject { compactDictionary(["status": PlatformSDKJSONEncoding.encode(status), "reason": PlatformSDKJSONEncoding.encode(reason), "ts": PlatformSDKJSONEncoding.encode(ts)]) }
++        public init(status: SendStatusKind, reason: String, ts: Timestamp) { self.status = status; self.reason = reason; self.ts = ts }
+     }
+ 
+@@ -60,5 +64,4 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct MessageReaction: JSONObjectConvertible {
+         /// Stable reaction ID, always `${participantID}${reactionKey}`.
+@@ -68,4 +71,7 @@ extension PlatformSDK {
+         public let participantID: UserID
+         public let emoji: Bool?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "reactionKey": PlatformSDKJSONEncoding.encode(reactionKey), "imgURL": PlatformSDKJSONEncoding.encode(imgURL), "participantID": PlatformSDKJSONEncoding.encode(participantID), "emoji": PlatformSDKJSONEncoding.encode(emoji)]) }
++        public init(id: ID, reactionKey: String, imgURL: String? = nil, participantID: UserID, emoji: Bool? = nil) { self.id = id; self.reactionKey = reactionKey; self.imgURL = imgURL; self.participantID = participantID; self.emoji = emoji }
+     }
+ 
+@@ -101,5 +107,4 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct MessageLink: JSONObjectConvertible {
+         public let url: String
+@@ -110,9 +115,10 @@ extension PlatformSDK {
+         public let title: String?
+         public let summary: String?
++
++        public var jsonObject: JSONObject { compactDictionary(["url": PlatformSDKJSONEncoding.encode(url), "originalURL": PlatformSDKJSONEncoding.encode(originalURL), "favicon": PlatformSDKJSONEncoding.encode(favicon), "img": PlatformSDKJSONEncoding.encode(img), "imgSize": PlatformSDKJSONEncoding.encode(imgSize), "title": PlatformSDKJSONEncoding.encode(title), "summary": PlatformSDKJSONEncoding.encode(summary)]) }
++        public init(url: String, originalURL: String? = nil, favicon: String? = nil, img: String? = nil, imgSize: Size? = nil, title: String? = nil, summary: String? = nil) { self.url = url; self.originalURL = originalURL; self.favicon = favicon; self.img = img; self.imgSize = imgSize; self.title = title; self.summary = summary }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct Tweet: JSONObjectConvertible {
+-        @PlatformSDKJSONObject
+         public struct User: JSONObjectConvertible {
+             public let imgURL: String
+@@ -120,4 +126,7 @@ extension PlatformSDK {
+             public let username: String
+             public let isVerified: Bool?
++
++            public var jsonObject: JSONObject { compactDictionary(["imgURL": PlatformSDKJSONEncoding.encode(imgURL), "name": PlatformSDKJSONEncoding.encode(name), "username": PlatformSDKJSONEncoding.encode(username), "isVerified": PlatformSDKJSONEncoding.encode(isVerified)]) }
++            public init(imgURL: String, name: String, username: String, isVerified: Bool? = nil) { self.imgURL = imgURL; self.name = name; self.username = username; self.isVerified = isVerified }
+         }
+ 
+@@ -130,4 +139,7 @@ extension PlatformSDK {
+         public let attachments: [Attachment]?
+         public let quotedTweet: TweetBox?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "user": PlatformSDKJSONEncoding.encode(user), "text": PlatformSDKJSONEncoding.encode(text), "timestamp": PlatformSDKJSONEncoding.encode(timestamp), "url": PlatformSDKJSONEncoding.encode(url), "textAttributes": PlatformSDKJSONEncoding.encode(textAttributes), "attachments": PlatformSDKJSONEncoding.encode(attachments), "quotedTweet": PlatformSDKJSONEncoding.encode(quotedTweet)]) }
++        public init(id: ID, user: User, text: String, timestamp: Timestamp? = nil, url: String? = nil, textAttributes: TextAttributes? = nil, attachments: [Attachment]? = nil, quotedTweet: TweetBox? = nil) { self.id = id; self.user = user; self.text = text; self.timestamp = timestamp; self.url = url; self.textAttributes = textAttributes; self.attachments = attachments; self.quotedTweet = quotedTweet }
+     }
+ 
+@@ -144,5 +156,4 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct MessagePreview: JSONObjectConvertible {
+         public let id: MessageID
+@@ -151,10 +162,15 @@ extension PlatformSDK {
+         public let senderID: UserID?
+         public let attachments: [Attachment]?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "threadID": PlatformSDKJSONEncoding.encode(threadID), "text": PlatformSDKJSONEncoding.encode(text), "senderID": PlatformSDKJSONEncoding.encode(senderID), "attachments": PlatformSDKJSONEncoding.encode(attachments)]) }
++        public init(id: MessageID, threadID: ThreadID? = nil, text: String? = nil, senderID: UserID? = nil, attachments: [Attachment]? = nil) { self.id = id; self.threadID = threadID; self.text = text; self.senderID = senderID; self.attachments = attachments }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct MessageButton: JSONObjectConvertible {
+         public let label: String
+         public let linkURL: String
++
++        public var jsonObject: JSONObject { compactDictionary(["label": PlatformSDKJSONEncoding.encode(label), "linkURL": PlatformSDKJSONEncoding.encode(linkURL)]) }
++        public init(label: String, linkURL: String) { self.label = label; self.linkURL = linkURL }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageAction.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageAction.swift
+index 7a6da56c..a2da9edc 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageAction.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageAction.swift
+@@ -70,5 +70,4 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct PartialMessageReactionAction: JSONObjectConvertible {
+         public let messageID: MessageID?
+@@ -78,4 +77,7 @@ extension PlatformSDK {
+         public let participantID: UserID?
+         public let emoji: Bool?
++
++        public var jsonObject: JSONObject { compactDictionary(["messageID": PlatformSDKJSONEncoding.encode(messageID), "id": PlatformSDKJSONEncoding.encode(id), "reactionKey": PlatformSDKJSONEncoding.encode(reactionKey), "imgURL": PlatformSDKJSONEncoding.encode(imgURL), "participantID": PlatformSDKJSONEncoding.encode(participantID), "emoji": PlatformSDKJSONEncoding.encode(emoji)]) }
++        public init(messageID: MessageID? = nil, id: ID? = nil, reactionKey: String? = nil, imgURL: String? = nil, participantID: UserID? = nil, emoji: Bool? = nil) { self.messageID = messageID; self.id = id; self.reactionKey = reactionKey; self.imgURL = imgURL; self.participantID = participantID; self.emoji = emoji }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageObject.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageObject.swift
+index f6243142..c9c36d2d 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageObject.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKMessageObject.swift
+@@ -2,5 +2,4 @@ import Foundation
+ 
+ extension PlatformSDK {
+-    @PlatformSDKJSONObject
+     public struct Message: JSONObjectConvertible {
+         public let id: MessageID
+@@ -41,4 +40,7 @@ extension PlatformSDK {
+         public let cursor: String?
+         public let extra: Any?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "timestamp": PlatformSDKJSONEncoding.encode(timestamp), "editedTimestamp": PlatformSDKJSONEncoding.encode(editedTimestamp), "editHistory": PlatformSDKJSONEncoding.encode(editHistory), "expiresInSeconds": PlatformSDKJSONEncoding.encode(expiresInSeconds), "forwardedCount": PlatformSDKJSONEncoding.encode(forwardedCount), "forwardedFrom": PlatformSDKJSONEncoding.encode(forwardedFrom), "senderID": PlatformSDKJSONEncoding.encode(senderID), "text": PlatformSDKJSONEncoding.encode(text), "textAttributes": PlatformSDKJSONEncoding.encode(textAttributes), "textHeading": PlatformSDKJSONEncoding.encode(textHeading), "textFooter": PlatformSDKJSONEncoding.encode(textFooter), "attachments": PlatformSDKJSONEncoding.encode(attachments), "tweets": PlatformSDKJSONEncoding.encode(tweets), "links": PlatformSDKJSONEncoding.encode(links), "iframeURL": PlatformSDKJSONEncoding.encode(iframeURL), "reactions": PlatformSDKJSONEncoding.encode(reactions), "seen": PlatformSDKJSONEncoding.encode(seen), "sendStatus": PlatformSDKJSONEncoding.encode(sendStatus), "isDelivered": PlatformSDKJSONEncoding.encode(isDelivered), "isHidden": PlatformSDKJSONEncoding.encode(isHidden), "isSender": PlatformSDKJSONEncoding.encode(isSender), "isAction": PlatformSDKJSONEncoding.encode(isAction), "isDeleted": PlatformSDKJSONEncoding.encode(isDeleted), "isErrored": PlatformSDKJSONEncoding.encode(isErrored), "parseTemplate": PlatformSDKJSONEncoding.encode(parseTemplate), "linkedMessageThreadID": PlatformSDKJSONEncoding.encode(linkedMessageThreadID), "linkedMessageID": PlatformSDKJSONEncoding.encode(linkedMessageID), "linkedMessage": PlatformSDKJSONEncoding.encode(linkedMessage), "action": PlatformSDKJSONEncoding.encode(action), "buttons": PlatformSDKJSONEncoding.encode(buttons), "behavior": PlatformSDKJSONEncoding.encode(behavior), "accountID": PlatformSDKJSONEncoding.encode(accountID), "threadID": PlatformSDKJSONEncoding.encode(threadID), "sortKey": PlatformSDKJSONEncoding.encode(sortKey), "cursor": PlatformSDKJSONEncoding.encode(cursor), "extra": PlatformSDKJSONEncoding.encode(extra)]) }
++        public init(id: MessageID, timestamp: Timestamp, editedTimestamp: Timestamp? = nil, editHistory: [MessageEdit]? = nil, expiresInSeconds: Int? = nil, forwardedCount: Int? = nil, forwardedFrom: JSONObject? = nil, senderID: UserID, text: String? = nil, textAttributes: TextAttributes? = nil, textHeading: String? = nil, textFooter: String? = nil, attachments: [Attachment]? = nil, tweets: [Tweet]? = nil, links: [MessageLink]? = nil, iframeURL: String? = nil, reactions: [MessageReaction]? = nil, seen: MessageSeen? = nil, sendStatus: SendStatus? = nil, isDelivered: Bool? = nil, isHidden: Bool? = nil, isSender: Bool? = nil, isAction: Bool? = nil, isDeleted: Bool? = nil, isErrored: Bool? = nil, parseTemplate: Bool? = nil, linkedMessageThreadID: ThreadID? = nil, linkedMessageID: MessageID? = nil, linkedMessage: MessagePreview? = nil, action: MessageAction? = nil, buttons: [MessageButton]? = nil, behavior: MessageBehavior? = nil, accountID: String? = nil, threadID: ThreadID? = nil, sortKey: Any? = nil, cursor: String? = nil, extra: Any? = nil) { self.id = id; self.timestamp = timestamp; self.editedTimestamp = editedTimestamp; self.editHistory = editHistory; self.expiresInSeconds = expiresInSeconds; self.forwardedCount = forwardedCount; self.forwardedFrom = forwardedFrom; self.senderID = senderID; self.text = text; self.textAttributes = textAttributes; self.textHeading = textHeading; self.textFooter = textFooter; self.attachments = attachments; self.tweets = tweets; self.links = links; self.iframeURL = iframeURL; self.reactions = reactions; self.seen = seen; self.sendStatus = sendStatus; self.isDelivered = isDelivered; self.isHidden = isHidden; self.isSender = isSender; self.isAction = isAction; self.isDeleted = isDeleted; self.isErrored = isErrored; self.parseTemplate = parseTemplate; self.linkedMessageThreadID = linkedMessageThreadID; self.linkedMessageID = linkedMessageID; self.linkedMessage = linkedMessage; self.action = action; self.buttons = buttons; self.behavior = behavior; self.accountID = accountID; self.threadID = threadID; self.sortKey = sortKey; self.cursor = cursor; self.extra = extra }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKText.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKText.swift
+index 2ab0b386..0b9e2bd5 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKText.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKText.swift
+@@ -2,11 +2,12 @@ import Foundation
+ 
+ extension PlatformSDK {
+-    @PlatformSDKJSONObject
+     public struct TextAttributes: JSONObjectConvertible {
+         public let entities: [TextEntity]?
+         public let heDecode: Bool?
++
++        public var jsonObject: JSONObject { compactDictionary(["entities": PlatformSDKJSONEncoding.encode(entities), "heDecode": PlatformSDKJSONEncoding.encode(heDecode)]) }
++        public init(entities: [TextEntity]? = nil, heDecode: Bool? = nil) { self.entities = entities; self.heDecode = heDecode }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct TextEntity: JSONObjectConvertible {
+         public let from: Int
+@@ -26,7 +27,9 @@ extension PlatformSDK {
+         public let link: String?
+         public let mentionedUser: MentionedUser?
++
++        public var jsonObject: JSONObject { compactDictionary(["from": PlatformSDKJSONEncoding.encode(from), "to": PlatformSDKJSONEncoding.encode(to), "bold": PlatformSDKJSONEncoding.encode(bold), "italic": PlatformSDKJSONEncoding.encode(italic), "underline": PlatformSDKJSONEncoding.encode(underline), "strikethrough": PlatformSDKJSONEncoding.encode(strikethrough), "quote": PlatformSDKJSONEncoding.encode(quote), "spoiler": PlatformSDKJSONEncoding.encode(spoiler), "code": PlatformSDKJSONEncoding.encode(code), "pre": PlatformSDKJSONEncoding.encode(pre), "codeLanguage": PlatformSDKJSONEncoding.encode(codeLanguage), "markdown": PlatformSDKJSONEncoding.encode(markdown), "replaceWith": PlatformSDKJSONEncoding.encode(replaceWith), "replaceWithMedia": PlatformSDKJSONEncoding.encode(replaceWithMedia), "link": PlatformSDKJSONEncoding.encode(link), "mentionedUser": PlatformSDKJSONEncoding.encode(mentionedUser)]) }
++        public init(from: Int, to: Int, bold: Bool? = nil, italic: Bool? = nil, underline: Bool? = nil, strikethrough: Bool? = nil, quote: Bool? = nil, spoiler: Bool? = nil, code: Bool? = nil, pre: Bool? = nil, codeLanguage: String? = nil, markdown: String? = nil, replaceWith: String? = nil, replaceWithMedia: ReplaceWithMediaEntity? = nil, link: String? = nil, mentionedUser: MentionedUser? = nil) { self.from = from; self.to = to; self.bold = bold; self.italic = italic; self.underline = underline; self.strikethrough = strikethrough; self.quote = quote; self.spoiler = spoiler; self.code = code; self.pre = pre; self.codeLanguage = codeLanguage; self.markdown = markdown; self.replaceWith = replaceWith; self.replaceWithMedia = replaceWithMedia; self.link = link; self.mentionedUser = mentionedUser }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct ReplaceWithMediaEntity: JSONObjectConvertible {
+         public let mediaType: AttachmentType
+@@ -35,10 +38,15 @@ extension PlatformSDK {
+         public let loop: Bool?
+         public let rounded: Bool?
++
++        public var jsonObject: JSONObject { compactDictionary(["mediaType": PlatformSDKJSONEncoding.encode(mediaType), "srcURL": PlatformSDKJSONEncoding.encode(srcURL), "size": PlatformSDKJSONEncoding.encode(size), "loop": PlatformSDKJSONEncoding.encode(loop), "rounded": PlatformSDKJSONEncoding.encode(rounded)]) }
++        public init(mediaType: AttachmentType, srcURL: String, size: Size? = nil, loop: Bool? = nil, rounded: Bool? = nil) { self.mediaType = mediaType; self.srcURL = srcURL; self.size = size; self.loop = loop; self.rounded = rounded }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct MentionedUser: JSONObjectConvertible {
+         public let username: String?
+         public let id: UserID?
++
++        public var jsonObject: JSONObject { compactDictionary(["username": PlatformSDKJSONEncoding.encode(username), "id": PlatformSDKJSONEncoding.encode(id)]) }
++        public init(username: String? = nil, id: UserID? = nil) { self.username = username; self.id = id }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKThread.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKThread.swift
+index dedd43c7..6bd54b82 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKThread.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKThread.swift
+@@ -9,5 +9,4 @@ extension PlatformSDK {
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct PartialLastMessage: JSONObjectConvertible {
+         public let id: MessageID
+@@ -16,7 +15,9 @@ extension PlatformSDK {
+         public let senderID: UserID?
+         public let attachments: [Attachment]?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "text": PlatformSDKJSONEncoding.encode(text), "isSender": PlatformSDKJSONEncoding.encode(isSender), "senderID": PlatformSDKJSONEncoding.encode(senderID), "attachments": PlatformSDKJSONEncoding.encode(attachments)]) }
++        public init(id: MessageID, text: String? = nil, isSender: Bool? = nil, senderID: UserID? = nil, attachments: [Attachment]? = nil) { self.id = id; self.text = text; self.isSender = isSender; self.senderID = senderID; self.attachments = attachments }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct Thread: JSONObjectConvertible {
+         public let id: ThreadID
+@@ -43,4 +44,7 @@ extension PlatformSDK {
+         public let lastReadMessageSortKey: Timestamp?
+         public let isLowPriority: Bool?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "folderName": PlatformSDKJSONEncoding.encode(folderName), "title": PlatformSDKJSONEncoding.encode(title), "isUnread": PlatformSDKJSONEncoding.encode(isUnread), "lastReadMessageID": PlatformSDKJSONEncoding.encode(lastReadMessageID), "isReadOnly": PlatformSDKJSONEncoding.encode(isReadOnly), "isArchived": PlatformSDKJSONEncoding.encode(isArchived), "isPinned": PlatformSDKJSONEncoding.encode(isPinned), "mutedUntil": PlatformSDKJSONEncoding.encode(mutedUntil), "type": PlatformSDKJSONEncoding.encode(type), "timestamp": PlatformSDKJSONEncoding.encode(timestamp), "imgURL": PlatformSDKJSONEncoding.encode(imgURL), "createdAt": PlatformSDKJSONEncoding.encode(createdAt), "description": PlatformSDKJSONEncoding.encode(description), "partialLastMessage": PlatformSDKJSONEncoding.encode(partialLastMessage), "messageExpirySeconds": PlatformSDKJSONEncoding.encode(messageExpirySeconds), "messages": PlatformSDKJSONEncoding.encode(messages), "participants": PlatformSDKJSONEncoding.encode(participants), "extra": PlatformSDKJSONEncoding.encode(extra), "unreadCount": PlatformSDKJSONEncoding.encode(unreadCount), "isMarkedUnread": PlatformSDKJSONEncoding.encode(isMarkedUnread), "lastReadMessageSortKey": PlatformSDKJSONEncoding.encode(lastReadMessageSortKey), "isLowPriority": PlatformSDKJSONEncoding.encode(isLowPriority)]) }
++        public init(id: ThreadID, folderName: String? = nil, title: String? = nil, isUnread: Bool, lastReadMessageID: MessageID? = nil, isReadOnly: Bool, isArchived: Bool? = nil, isPinned: Bool? = nil, mutedUntil: Any? = nil, type: ThreadType, timestamp: Timestamp? = nil, imgURL: String? = nil, createdAt: Timestamp? = nil, description: String? = nil, partialLastMessage: PartialLastMessage? = nil, messageExpirySeconds: Int? = nil, messages: Paginated<Message>, participants: Paginated<Participant>, extra: Any? = nil, unreadCount: Int? = nil, isMarkedUnread: Bool? = nil, lastReadMessageSortKey: Timestamp? = nil, isLowPriority: Bool? = nil) { self.id = id; self.folderName = folderName; self.title = title; self.isUnread = isUnread; self.lastReadMessageID = lastReadMessageID; self.isReadOnly = isReadOnly; self.isArchived = isArchived; self.isPinned = isPinned; self.mutedUntil = mutedUntil; self.type = type; self.timestamp = timestamp; self.imgURL = imgURL; self.createdAt = createdAt; self.description = description; self.partialLastMessage = partialLastMessage; self.messageExpirySeconds = messageExpirySeconds; self.messages = messages; self.participants = participants; self.extra = extra; self.unreadCount = unreadCount; self.isMarkedUnread = isMarkedUnread; self.lastReadMessageSortKey = lastReadMessageSortKey; self.isLowPriority = isLowPriority }
+     }
+ }
+diff --git a/src/IMessage/Sources/PlatformSDK/PlatformSDKUser.swift b/src/IMessage/Sources/PlatformSDK/PlatformSDKUser.swift
+index cbce7fa0..a84a3b44 100644
+--- a/src/IMessage/Sources/PlatformSDK/PlatformSDKUser.swift
++++ b/src/IMessage/Sources/PlatformSDK/PlatformSDKUser.swift
+@@ -2,5 +2,4 @@ import Foundation
+ 
+ extension PlatformSDK {
+-    @PlatformSDKJSONObject
+     public struct User: JSONObjectConvertible {
+         public let id: UserID
+@@ -19,7 +18,9 @@ extension PlatformSDK {
+             self.init(id: id, phoneNumber: phoneNumber, email: email, fullName: displayText, isSelf: true)
+         }
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "username": PlatformSDKJSONEncoding.encode(username), "phoneNumber": PlatformSDKJSONEncoding.encode(phoneNumber), "email": PlatformSDKJSONEncoding.encode(email), "fullName": PlatformSDKJSONEncoding.encode(fullName), "nickname": PlatformSDKJSONEncoding.encode(nickname), "imgURL": PlatformSDKJSONEncoding.encode(imgURL), "isVerified": PlatformSDKJSONEncoding.encode(isVerified), "cannotMessage": PlatformSDKJSONEncoding.encode(cannotMessage), "isSelf": PlatformSDKJSONEncoding.encode(isSelf), "social": PlatformSDKJSONEncoding.encode(social)]) }
++        public init(id: UserID, username: String? = nil, phoneNumber: String? = nil, email: String? = nil, fullName: String? = nil, nickname: String? = nil, imgURL: String? = nil, isVerified: Bool? = nil, cannotMessage: Bool? = nil, isSelf: Bool? = nil, social: JSONObject? = nil) { self.id = id; self.username = username; self.phoneNumber = phoneNumber; self.email = email; self.fullName = fullName; self.nickname = nickname; self.imgURL = imgURL; self.isVerified = isVerified; self.cannotMessage = cannotMessage; self.isSelf = isSelf; self.social = social }
+     }
+ 
+-    @PlatformSDKJSONObject
+     public struct CurrentUser: JSONObjectConvertible, Sendable {
+         public let id: UserID
+@@ -27,4 +28,7 @@ extension PlatformSDK {
+         public let email: String?
+         public let phoneNumber: String?
++
++        public var jsonObject: JSONObject { compactDictionary(["id": PlatformSDKJSONEncoding.encode(id), "displayText": PlatformSDKJSONEncoding.encode(displayText), "email": PlatformSDKJSONEncoding.encode(email), "phoneNumber": PlatformSDKJSONEncoding.encode(phoneNumber)]) }
++        public init(id: UserID, displayText: String? = nil, email: String? = nil, phoneNumber: String? = nil) { self.id = id; self.displayText = displayText; self.email = email; self.phoneNumber = phoneNumber }
+     }
+ 

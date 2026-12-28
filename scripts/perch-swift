@@ -4,22 +4,22 @@
 # It also takes any message with the right words, so a reaction to one of two
 # identical emoji could land on the other; the patch checks the messages around it.
 # Keep the changes local to Perch's build and let Perch verify the saved tapback.
-set -eu
+# perch-macros.patch only makes the build faster; its first lines say how.
+set -euo pipefail  # pipefail: a missing patch stops the build
 cd "$(dirname "$0")/.."
 export GIT_LFS_SKIP_SMUDGE=1
 swift package resolve --force-resolved-versions
 beeper=.build/checkouts/platform-imessage
-patch="$PWD/scripts/perch-tapback.patch"
-sources=src/IMessage/Sources
+patches() { cat scripts/perch-tapback.patch scripts/perch-macros.patch; }
 restore() {
-    git -C "$beeper" apply -R "$patch"
-    git -C "$beeper" apply --numstat "$patch" | cut -f3 | while read -r file; do chmod a-w "$beeper/$file"; done
+    patches | git -C "$beeper" apply -R
+    patches | git -C "$beeper" apply --numstat | cut -f3 | while read -r file; do chmod a-w "$beeper/$file"; done
 }
-git -C "$beeper" diff --exit-code --quiet HEAD -- "$sources" || {
+git -C "$beeper" diff --exit-code --quiet HEAD -- Package.swift src/IMessage/Sources || {
     echo "Beeper sources already modified. Check for another Perch build." >&2
     exit 1
 }
-git -C "$beeper" apply "$patch"
+patches | git -C "$beeper" apply
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
 swift "$@" --disable-automatic-resolution
