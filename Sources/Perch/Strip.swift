@@ -28,6 +28,7 @@ final class AvatarStrip {
     private let store: Store
     private var xs: [CGFloat] = []  // drawn x of each slot, eased toward the layout
     private var easing: Timer?
+    private let renderer = ImageRenderer(content: AnyView(EmptyView()))  // kept: a new one for every frame sets SwiftUI up again
     /// Counts draws, so only the latest one's observation redraws.
     private var draws = 0
 
@@ -223,7 +224,7 @@ final class AvatarStrip {
         }
         .frame(width: floating ? Self.width(slots) : Self.stackWidth(slots), height: size, alignment: .leading)
         .environment(\.colorScheme, dark ? .dark : .light)
-        let renderer = ImageRenderer(content: strip)
+        renderer.content = AnyView(strip)
         renderer.scale = button.window?.backingScaleFactor ?? 2
         guard let menuBar = button.window?.frame, let r = itemFrame else { return button.image = renderer.nsImage }
         let over = NSRect(x: r.midX - Self.width(slots) / 2 - Self.pad, y: menuBar.minY,
