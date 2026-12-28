@@ -138,6 +138,7 @@ import Testing
         INSERT INTO chat_message_join VALUES (1, 15, 15000);
         """)
     #expect(try await messages.myReaction(on: rows[0], chat: chats[0]) == .confirmed(nil))
+    #expect(try await messages.chats().map(\.unread) == [nil, 9])  // I've answered the first since
     #expect(try await messages.messages(chat: 1).first?.mine == nil)
 
     try write("""

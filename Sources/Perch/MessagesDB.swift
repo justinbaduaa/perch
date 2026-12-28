@@ -126,16 +126,18 @@ actor MessagesDB {
         return version
     }
 
-    /// Most recently active conversations first. Unread rows are found once through Messages' unread index, and my
-    /// newest by walking each chat back from its end: a MAX over each chat's messages took 250 ms on 300k messages.
+    /// Most recently active conversations first. Messages' index gives each chat's last date without reading the chat.
+    /// Unread rows are found once through Messages' unread index, and whether I've written since by walking each chat back
+    /// from its end to there: a MAX over each chat's messages took 250 ms on 300k messages.
     func chats(including saved: [String] = []) throws -> [Chat] {
         // Keep chosen chats and the controls to unhide older threads past the recent 100.
         let guids = String(decoding: try JSONEncoder().encode(saved), as: UTF8.self)
         var out: [Chat] = []
         var photos: [(chat: Int, guid: String)] = []
         try query("""
-            WITH activity AS (
-              SELECT chat_id AS id, MAX(message_date) AS last FROM chat_message_join GROUP BY chat_id),
+            WITH activity AS MATERIALIZED (
+              SELECT ROWID AS id, (SELECT MAX(message_date) FROM chat_message_join WHERE chat_id = chat.ROWID) AS last
+              FROM chat WHERE last IS NOT NULL),
             top AS (
               SELECT a.id, c.guid, c.chat_identifier, c.display_name, c.group_id, a.last
               FROM activity a JOIN chat c ON c.ROWID = a.id
@@ -151,7 +153,8 @@ actor MessagesDB {
                  JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = top.id),
               last, group_id, unread.row,
               (SELECT j.message_id FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id
-                 WHERE j.chat_id = top.id AND m.is_from_me = 1 ORDER BY j.message_id DESC LIMIT 1),
+                 WHERE j.chat_id = top.id AND j.message_id > unread.row AND m.is_from_me = 1
+                 ORDER BY j.message_id DESC LIMIT 1),
               (SELECT properties FROM chat WHERE ROWID = top.id)
             FROM top LEFT JOIN unread ON unread.chat_id = top.id ORDER BY last DESC, id DESC
             """, guids) { r in
