@@ -324,6 +324,65 @@ struct ConversationView: View {
         var below: CGFloat = 0
     }
 
+    /// A message in the chat, with the time and the quote over it and its count of replies under it. Equatable on what it
+    /// shows: a message landing goes through the chat five times, and built every row again each time.
+    private struct Row: View, Equatable {
+        nonisolated struct Shown: Equatable {
+            let message: Message
+            let time: String?
+            /// The message it replies to, when that isn't right above, and how many replies that has.
+            let original: Message?, others: Int
+            let replies: Int?
+            let avatar: Bool, swipe: CGFloat, receipt: Receipt?
+            /// Its thread is open, so it has left the chat for the middle.
+            let away: Bool
+            /// The last of its replies in a row, and of the chat.
+            let last: Bool, end: Bool
+            /// It has been taken back, or all of its replies have.
+            let gone: Bool, alone: Bool
+        }
+        let store: Store
+        let chat: Chat
+        let frames: RowFrames
+        let open: (Message) -> Void
+        /// How it comes in. Only matters as it's added, so a change doesn't count.
+        let way: PopIn.Way?
+        let shown: Shown
+
+        nonisolated static func == (a: Self, b: Self) -> Bool { a.shown == b.shown && a.chat == b.chat }
+
+        var body: some View {
+            let m = shown.message
+            if let time = shown.time {
+                Text(time)
+                    .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6).padding(.bottom, Collapse.gap)
+            }
+            if let original = shown.original {
+                ThreadLink(original: original, reply: m, replies: shown.others) { open(original) }
+                    .collapses(shown.gone && shown.last)
+                    .frosts(under: headerHeight)
+            }
+            MessageRow(store: store, chat: chat, message: m, showAvatar: shown.avatar, swipe: shown.swipe, receipt: shown.receipt, reply: { open(m) })
+                .equatable()
+                .modifier(PopIn(way))
+                .frosts(under: headerHeight)
+                // Its guid is part of this, so it's reported again when a send gets one.
+                .onGeometryChange(for: [String: CGRect].self) { [m.guid: $0.frame(in: .named("panel"))] } action: { if !m.isPending { frames.byGuid.merge($0) { $1 } } }
+                .onDisappear { frames.byGuid[m.guid] = nil }
+                .opacity(shown.away ? 0 : 1)
+                // Room after a reply, so what it answers above and the chat below stay apart.
+                .padding(.bottom, m.replyTo != nil && !shown.end && shown.last && shown.replies == nil ? 10 : 0)
+                .collapses(shown.gone)
+                .transition(.asymmetric(insertion: .identity, removal: .scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity)))
+            if let count = shown.replies {
+                ThreadCount(count: count, mine: m.fromMe) { open(m) }
+                    .collapses(shown.alone)
+                    .transition(.line(from: m.fromMe ? 0.82 : 0.18))
+                    .frosts(under: headerHeight)
+            }
+        }
+    }
+
     var body: some View {
         let all = all, now = now, told = now.receipt, arrives = glides(to: now)
         let replies = Dictionary(grouping: all.compactMap(\.replyTo), by: \.self).mapValues(\.count)
@@ -334,39 +393,13 @@ struct ConversationView: View {
                     // scroll away, so the thread jumped near the top. A thread opens with `MessagesDB.threadLength` messages.
                     VStack(spacing: 0) {
                         ForEach(Array(all.enumerated()), id: \.element.id) { i, m in
-                            if i == 0 || m.date.timeIntervalSince(all[i - 1].date) > 3600 {
-                                Text(separator.string(from: m.date))
-                                    .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6).padding(.bottom, Collapse.gap)
-                            }
-                            let next = i + 1 < all.count ? all[i + 1] : nil
-                            if let original = quoted(m, after: i > 0 ? all[i - 1] : nil) {
-                                ThreadLink(original: original, reply: m, replies: replies[original.guid] ?? 0) { openThread(original) }
-                                    .collapses(store.unsent.contains(m.guid) && next?.replyTo != m.replyTo)
-                                    .frosts(under: Self.headerHeight)
-                            }
-                            MessageRow(store: store, chat: chat, message: m,
-                                       showAvatar: showsAvatar(m, before: next),
-                                       swipe: pull(m),
-                                       receipt: m.id == told ? m.receipt : nil,
-                                       reply: { openThread(m) })
-                                .equatable()
-                                .modifier(PopIn(m.isPending && m.text.isEmpty ? .sent : !m.fromMe && arrives ? .arrives : nil))
-                                .frosts(under: Self.headerHeight)
-                                // Its guid is part of this, so it's reported again when a send gets one.
-                                .onGeometryChange(for: [String: CGRect].self) { [m.guid: $0.frame(in: .named("panel"))] } action: { if !m.isPending { rows.byGuid.merge($0) { $1 } } }
-                                .onDisappear { rows.byGuid[m.guid] = nil }
-                                // The open thread's messages leave the chat for the middle.
-                                .opacity(store.openThread[chat.id] == m.thread ? 0 : 1)
-                                // Room after a reply, so what it answers above and the chat below stay apart.
-                                .padding(.bottom, m.replyTo != nil && next != nil && next?.replyTo != m.replyTo && replies[m.guid] == nil ? 10 : 0)
-                                .collapses(store.unsent.contains(m.guid))
-                                .transition(.asymmetric(insertion: .identity, removal: .scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity)))
-                            if let count = replies[m.guid] {
-                                ThreadCount(count: count, mine: m.fromMe) { openThread(m) }
-                                    .collapses(!store.unsent.isEmpty && all.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) })
-                                    .transition(.line(from: m.fromMe ? 0.82 : 0.18))
-                                    .frosts(under: Self.headerHeight)
-                            }
+                            let next = i + 1 < all.count ? all[i + 1] : nil, original = quoted(m, after: i > 0 ? all[i - 1] : nil)
+                            Row(store: store, chat: chat, frames: rows, open: openThread, way: m.isPending && m.text.isEmpty ? .sent : !m.fromMe && arrives ? .arrives : nil,
+                                shown: .init(message: m, time: i == 0 || m.date.timeIntervalSince(all[i - 1].date) > 3600 ? separator.string(from: m.date) : nil,
+                                             original: original, others: original.flatMap { replies[$0.guid] } ?? 0, replies: replies[m.guid],
+                                             avatar: showsAvatar(m, before: next), swipe: pull(m), receipt: m.id == told ? m.receipt : nil,
+                                             away: store.openThread[chat.id] == m.thread, last: next?.replyTo != m.replyTo, end: next == nil, gone: store.unsent.contains(m.guid),
+                                             alone: !store.unsent.isEmpty && all.allSatisfy { $0.replyTo != m.guid || store.unsent.contains($0.guid) }))
                         }
                         if store.activity.typing {
                             TypingDots(photo: store.photo(chat), name: store.name(chat)).padding(.bottom, Collapse.gap)
