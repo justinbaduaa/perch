@@ -848,14 +848,20 @@ private struct Bubble: ViewModifier {
     /// 0 as the box, 1 as the bubble.
     @State private var drawn: CGFloat
     @State private var size: CGFloat
+    /// Sent from here, and still so once it's saved. Any other bubble only needs its color, not the way out of the box.
+    @State private var leavesBox: Bool
     /// Where the right edge of my bubbles is, left of my picture.
     private static let right = PanelRoot.size.width - 42
     init(color: Color, leavesBox: Bool) {
         self.color = color
         _drawn = State(initialValue: leavesBox ? 0 : 1)
         _size = State(initialValue: leavesBox ? 0.8 : 1)
+        _leavesBox = State(initialValue: leavesBox)
     }
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if leavesBox { leaving(content) } else { content.background(color, in: .rect(cornerRadius: 14, style: .continuous)) }
+    }
+    private func leaving(_ content: Content) -> some View {
         content
             .visualEffect { [drawn, typed = MessageBoxLayout.words, right = Self.right] words, place in
                 words.offset(x: (typed - (right - place.size.width + 10)) * (1 - drawn))
