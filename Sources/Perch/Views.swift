@@ -526,7 +526,10 @@ struct ConversationView: View {
             Preview.shared.urls = messages.flatMap { $0.media.map(\.url) }
         }
         .onAppear { monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { scrolled($0) ? nil : $0 } }
-        .onDisappear { monitor.map(NSEvent.removeMonitor) }
+        .onDisappear {
+            monitor.map(NSEvent.removeMonitor)
+            monitor = nil  // it holds this view, which holds it
+        }
     }
 
     /// What Messages writes when the other person has notifications silenced: gray over its button, indigo by itself.
@@ -1551,7 +1554,10 @@ struct Composer: View {
                 return nil
             }
         }
-        .onDisappear { pasteMonitor.map(NSEvent.removeMonitor) }
+        .onDisappear {
+            pasteMonitor.map(NSEvent.removeMonitor)
+            pasteMonitor = nil  // it holds this view, which holds it
+        }
     }
 
     private var field: some View {
