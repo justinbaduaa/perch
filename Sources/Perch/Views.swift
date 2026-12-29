@@ -1362,13 +1362,19 @@ enum Thumbnails {
 
     private static func key(_ url: URL, _ size: CGSize) -> NSString { "\(url.path) \(size.width)x\(size.height)" as NSString }
 
-    static func made(_ url: URL, _ size: CGSize) -> NSImage? { kept.object(forKey: key(url, size)) }
+    static func made(_ url: URL, _ size: CGSize) -> NSImage? { kept.object(forKey: key(url, size)).map(toShow) }
 
     static func make(_ url: URL, _ size: CGSize) async -> NSImage? {
         let request = QLThumbnailGenerator.Request(fileAt: url, size: size, scale: 2, representationTypes: .thumbnail)
         guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage else { return nil }
         kept.setObject(image, forKey: key(url, size))
-        return image
+        return toShow(image)
+    }
+
+    /// The same pixels in an image of its own. Core Animation shows a copy of a picture and keeps that as long as the
+    /// image it's of, so showing the ones kept here held each of them twice.
+    private static func toShow(_ image: NSImage) -> NSImage {
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.copy().map { NSImage(cgImage: $0, size: image.size) } ?? image
     }
 }
 
