@@ -225,7 +225,8 @@ import Testing
 
     Clipboard.copy([file], to: pb)  // Perch's Copy: the file, and the picture for apps that want one
     #expect(Clipboard.pastedFiles(from: pb)?.map(\.lastPathComponent) == ["photo.png"])
-    #expect(pb.data(forType: .png) != nil)
+    // The bytes a TIFF on the way would give, colours and resolution included.
+    #expect(pb.data(forType: .png) == NSBitmapImageRep(data: NSImage(contentsOf: file)!.tiffRepresentation!)!.representation(using: .png, properties: [:]))
 
     pb.clearContents()
     pb.writeObjects([image])  // a screenshot copied to the clipboard
