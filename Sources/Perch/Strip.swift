@@ -94,11 +94,14 @@ final class AvatarStrip {
         return max(0, min(slots - 1, Int((x + Self.gap / 2) / (Self.size + Self.gap))))
     }
 
-    /// Screen point just under the menu bar, centred on `slot` as the spread strip draws it.
+    /// Screen point at the bottom of the menu bar, centred on `slot` as the spread strip draws it.
     func anchor(under slot: Int) -> NSPoint {
         let r = itemFrame ?? .zero, spread = Self.layout(slots, spread: true)
-        guard spread.indices.contains(slot) else { return NSPoint(x: r.midX, y: r.minY - 6) }  // empty strip
-        return NSPoint(x: r.midX - Self.width(slots) / 2 + spread[slot] + Self.size / 2, y: r.minY - 6)
+        // The item's button is inset in the menu bar on newer macOS, so measure from the bar itself, as a normal
+        // menu bar dropdown does.
+        let bottom = item.button?.window?.frame.minY ?? r.minY
+        guard spread.indices.contains(slot) else { return NSPoint(x: r.midX, y: bottom) }  // empty strip
+        return NSPoint(x: r.midX - Self.width(slots) / 2 + spread[slot] + Self.size / 2, y: bottom)
     }
 
     /// A box of `size` hanging under `slot`, kept on screen: the name pill, the drop pill and the panel.

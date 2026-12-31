@@ -460,6 +460,9 @@ extension CAMediaTimingFunction {
 /// It also takes control of Quick Look, so previews know which thumbnail they zoom out of.
 final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// The pill and panel hang right under the menu bar, with their clear shadow margin reaching into it. AppKit
+    /// keeps floating windows below the menu bar, which pushed them down and left a gap under the strip.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
     nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
         MainActor.assumeIsolated { Preview.shared.begin(panel) }
